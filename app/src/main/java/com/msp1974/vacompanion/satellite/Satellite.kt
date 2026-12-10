@@ -401,7 +401,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
     fun validateAppVersion(): Boolean {
         // Verify app version
-        if (deviceInfo.software.appVersion.toVersion() < config.minRequiredApkVersion.toVersion() ) {
+        // Compare the release number only, so a test build such as 0.14.1-mictest counts as 0.14.1.
+        val appVersion = deviceInfo.software.appVersion.substringBefore("-")
+        if (appVersion.toVersion() < config.minRequiredApkVersion.toVersion() ) {
             Timber.w("Does not meet min app version requirement. Version: ${deviceInfo.software.appVersion}, Min: ${config.minRequiredApkVersion} ")
             return false
         }

@@ -62,7 +62,7 @@ class APPConfig @Inject constructor(val context: Context) {
     val name = NAME
     //val version = getPackageInfo(context, context.packageName)?.versionName.toString()
     // A test build uses the next port, so it can run next to the released app.
-    val serverPort = if (BuildConfig.TEST_BUILD) SERVER_PORT + 1 else SERVER_PORT
+    val serverPort = if (BuildConfig.TEST_BUILD) SERVER_PORT + 2 else SERVER_PORT
 
     // Versions
     var integrationVersion: String = "0.0.0"
