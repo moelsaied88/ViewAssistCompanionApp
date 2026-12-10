@@ -63,6 +63,9 @@ android {
     buildTypes {
         debug {
             isMinifyEnabled = false
+            // Test builds install next to the released app instead of replacing it.
+            applicationIdSuffix = ".preroll"
+            versionNameSuffix = "-preroll"
             ndk {
                 abiFilters.add("arm64-v8a")
                 abiFilters.add("armeabi-v7a")

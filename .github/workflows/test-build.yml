@@ -1,0 +1,49 @@
+name: Test build (debug APK)
+
+# Builds a debug APK of this fork for trying a change on a device. It installs next to the
+# released app (its own package name), so the released app and its settings are left alone.
+
+on:
+  push:
+    branches:
+      - 'wake-word-preroll'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      # The fork has no Firebase project, so a placeholder lets the build run; Firebase then
+      # does nothing on the test device.
+      - name: Placeholder Google Services file
+        run: |
+          cat > app/google-services.json <<'JSON'
+          {
+            "project_info": {"project_number": "000000000000", "project_id": "vaca-test-build", "storage_bucket": "vaca-test-build.appspot.com"},
+            "client": [
+              {"client_info": {"mobilesdk_app_id": "1:000000000000:android:0000000000000000", "android_client_info": {"package_name": "com.msp1974.vacompanion"}}, "api_key": [{"current_key": "placeholder"}]},
+              {"client_info": {"mobilesdk_app_id": "1:000000000000:android:0000000000000001", "android_client_info": {"package_name": "com.msp1974.vacompanion.preroll"}}, "api_key": [{"current_key": "placeholder"}]}
+            ],
+            "configuration_version": "1"
+          }
+          JSON
+
+      - name: Unit tests
+        run: chmod +x ./gradlew && ./gradlew testDebugUnitTest
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vaca-test-apk
+          path: app/build/outputs/apk/debug/*.apk
