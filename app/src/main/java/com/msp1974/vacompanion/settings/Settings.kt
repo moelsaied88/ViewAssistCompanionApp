@@ -246,6 +246,16 @@ class APPConfig @Inject constructor(val context: Context) {
             if (old != value) eventBroadcaster.notifyEvent(Event("suppressWakeSound", old, value))
         }
 
+    // Send the wake word's own audio at the start of the pipeline, so Home Assistant can check it.
+    // Off by default: it needs an integration that tells Home Assistant how long that audio is.
+    var sendWakeWordAudio: Boolean
+        get() = this.sharedPrefs.getBoolean("send_wake_word_audio", false)
+        set(value) {
+            val old = sendWakeWordAudio
+            this.sharedPrefs.edit { putBoolean("send_wake_word_audio", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("sendWakeWordAudio", old, value))
+        }
+
     var micGain: Int by Delegates.observable(DEFAULT_MIC_GAIN) { property, oldValue, newValue ->
         onValueChangedListener(property, oldValue, newValue)
     }
@@ -624,6 +634,7 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["screen_orientation_mode"]?.jsonPrimitive?.contentOrNull?.let { screenOrientationMode = it }
         settings["continue_conversation"]?.jsonPrimitive?.booleanOrNull?.let { continueConversation = it }
         settings["suppress_wake_sound"]?.jsonPrimitive?.booleanOrNull?.let { suppressWakeSound = it }
+        settings["send_wake_word_audio"]?.jsonPrimitive?.booleanOrNull?.let { sendWakeWordAudio = it }
         settings["mic_min_level"]?.jsonPrimitive?.intOrNull?.let { micMinLevel = it }
         settings["quick_actions"]?.jsonPrimitive?.booleanOrNull?.let { enableQuickActions = it }
         settings["custom_files"]?.let { customFiles = it }

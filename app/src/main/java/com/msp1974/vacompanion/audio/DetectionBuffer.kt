@@ -2,6 +2,7 @@ package com.msp1974.vacompanion.audio
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -17,32 +18,57 @@ import kotlinx.coroutines.launch
  * It listens as soon as it is created, so create it the instant the wake word is detected. If
  * nobody reads it, the oldest audio is dropped once [capacityFrames] is full.
  */
-class DetectionBuffer(
-    audio: Flow<ShortArray>,
-    scope: CoroutineScope,
-    capacityFrames: Int = DEFAULT_CAPACITY_FRAMES,
-) {
+class DetectionBuffer private constructor(capacityFrames: Int) {
     private val channel = Channel<ShortArray>(capacityFrames, BufferOverflow.DROP_OLDEST)
+    private var job: Job? = null
+    private var detach: (() -> Unit)? = null
+    @Volatile private var cancelled = false
 
-    // Started undispatched so the microphone is already being listened to when the constructor
-    // returns; a frame arriving in between would be lost to everything that listens later.
-    private val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-        try {
-            audio.collect { channel.trySend(it) }
-        } finally {
-            channel.close()
+    /** Listens to [audio] from now on. */
+    constructor(
+        audio: Flow<ShortArray>,
+        scope: CoroutineScope,
+        capacityFrames: Int = DEFAULT_CAPACITY_FRAMES,
+    ) : this(capacityFrames) {
+        // Started undispatched so the microphone is already being listened to when the constructor
+        // returns; a frame arriving in between would be lost to everything that listens later.
+        job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                audio.collect { channel.trySend(it) }
+            } finally {
+                channel.close()
+            }
         }
     }
+
+    /**
+     * Starts with the audio [preRoll] kept from before the wake word was detected, which holds the
+     * wake word itself, then carries on with live audio. [preRollMs] says how long that part is.
+     */
+    constructor(
+        preRoll: PreRollRing,
+        capacityFrames: Int = DEFAULT_CAPACITY_FRAMES + PRE_ROLL_FRAMES,
+    ) : this(capacityFrames) {
+        val (samples, stop) = preRoll.tap(channel)
+        preRollMs = samples * 1000 / VACAAudioFormat.SAMPLE_RATE_HZ
+        detach = stop
+    }
+
+    /** How much audio from before the detection [frames] starts with, in milliseconds. */
+    var preRollMs: Int = 0
+        private set
 
     /** The kept audio, then live audio, until [cancel]. Meant for a single reader. */
     val frames: Flow<ShortArray> = channel.receiveAsFlow()
 
     val isCancelled: Boolean
-        get() = !job.isActive
+        get() = cancelled || job?.isActive == false
 
     /** Stops listening and drops whatever has not been read. The reader's flow then ends. */
     fun cancel() {
-        job.cancel()
+        cancelled = true
+        job?.cancel()
+        detach?.invoke()
         // Closing ends a reader's flow, but it could still read what was kept first; empty the
         // channel so a device that lost can't pass on audio it was never meant to send.
         channel.close()
@@ -52,5 +78,8 @@ class DetectionBuffer(
     companion object {
         /** About 16 s of 80 ms frames: far longer than the decision takes. */
         const val DEFAULT_CAPACITY_FRAMES = 200
+
+        /** Room for the pre-roll on top, in the smallest frames the microphone reads. */
+        const val PRE_ROLL_FRAMES = 100
     }
 }

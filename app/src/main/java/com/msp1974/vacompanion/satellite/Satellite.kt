@@ -15,6 +15,7 @@ import com.msp1974.vacompanion.audio.AudioOutputRouter
 import com.msp1974.vacompanion.audio.DetectionBuffer
 import com.msp1974.vacompanion.audio.MicLevelMonitor
 import com.msp1974.vacompanion.audio.MicrophoneAudioStream
+import com.msp1974.vacompanion.audio.PreRollRing
 import com.msp1974.vacompanion.broadcasts.BroadcastSender
 import com.msp1974.vacompanion.broadcasts.VacaUdpBroadcast
 import com.msp1974.vacompanion.data.AvailableAlarms
@@ -120,6 +121,21 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     // The only owner of the microphone. The wake word engine and any listening audio pipeline
     // subscribe to it; it is open only while at least one of them is.
     private val microphone = MicrophoneAudioStream(context, deviceManager, scope)
+
+    // The last moments of audio, kept while the wake word engine listens, so the wake word itself
+    // can be sent to Home Assistant when the setting is on.
+    private val preRoll = PreRollRing(microphone.audio, scope)
+
+    /** Keeps the pre-roll running exactly when the engine listens and the setting asks for it. */
+    private fun syncPreRoll() {
+        val engine = wakeWordHandler?.engine
+        if (config.sendWakeWordAudio && engine != null) {
+            preRoll.setMuted(engine.isMuted())
+            preRoll.start()
+        } else {
+            preRoll.stop()
+        }
+    }
 
     private var soundEffectFinishTime: Long = 0
     private var currentWakeWordSoundUri: android.net.Uri? = null
@@ -469,11 +485,13 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 it.run()
             }
         }
+        syncPreRoll()
     }
 
     suspend fun stopWakeWordDetection() = wakeWordLock.withLock { stopWakeWordDetectionLocked() }
 
     private suspend fun stopWakeWordDetectionLocked() {
+        preRoll.stop()
         wakeWordHandler?.stop()
         wakeWordHandler = null
     }
@@ -574,7 +592,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             // Every device that heard the wake word reacts at once: the sound tells the user it was
             // heard, and the audio from now on is kept, so nothing said while the devices agree
             // who answers is lost. Only the winner uses the audio; the others drop it.
-            buffer = DetectionBuffer(microphone.audio, scope).also { detectionBuffer = it }
+            // A spoken wake word starts with its own audio when the setting is on; the setting
+            // takes effect from here, so a change needs no restart.
+            syncPreRoll()
+            val spoken = detection.wakeWordId != "manual_wake"
+            buffer = (if (spoken && preRoll.isRunning) DetectionBuffer(preRoll)
+                else DetectionBuffer(microphone.audio, scope)).also { detectionBuffer = it }
             playWakeWordDetectionSound()
 
             val won = VacaUdpBroadcast.instance?.arbitrateWakeWord(
@@ -671,6 +694,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     fun muteMicrophone(muted: Boolean) {
         runCatching {
             wakeWordHandler?.engine?.setMuted(muted)
+            preRoll.setMuted(muted)
         }.onFailure { e ->
             Timber.e(e, "Error setting wake word engine muted=$muted")
         }
@@ -698,7 +722,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             audioPipeline?.stop()
             audioPipeline = null
         }
-        audioPipeline = object: SatelliteAudioPipeline(context, scope, config, eventId, mediaManager, buffer?.frames ?: microphone.audio) {
+        audioPipeline = object: SatelliteAudioPipeline(context, scope, config, eventId, mediaManager, buffer?.frames ?: microphone.audio, buffer?.preRollMs ?: 0) {
             override fun sendMessage(packet: WyomingPacket) {
                 sendSatelliteMessage(clientId, packet.type, packet.data, packet.payload)
             }

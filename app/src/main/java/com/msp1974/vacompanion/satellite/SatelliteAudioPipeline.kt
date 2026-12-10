@@ -87,6 +87,9 @@ abstract class SatelliteAudioPipeline(
     val mediaManager: SatelliteMediaManager,
     // The shared microphone stream - subscribed to only while this pipeline is listening.
     val microphone: Flow<ShortArray>,
+    // How much audio from before the wake word was detected [microphone] starts with, in ms.
+    // Home Assistant is told, so it can check the wake word and leave it out of the transcript.
+    val wakeWordAudioMs: Int = 0,
 ): IAudioPipeline {
 
     companion object {
@@ -449,6 +452,9 @@ abstract class SatelliteAudioPipeline(
                 put("start_stage", if (startStage == PipelineStartMode.WAKE_WORD_DETECTED || startStage == PipelineStartMode.CONTINUE_CONVERSATION) "asr" else "tts")
                 put("end_stage", "tts")
                 put("restart_on_end", false)
+                if (startStage == PipelineStartMode.WAKE_WORD_DETECTED && wakeWordAudioMs > 0) {
+                    put("wake_word_audio_ms", wakeWordAudioMs)
+                }
                 putJsonObject("snd_format") {
                     put("rate", config.sampleRate)
                     put("width", config.audioWidth)
