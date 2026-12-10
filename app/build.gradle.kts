@@ -65,7 +65,7 @@ android {
             isMinifyEnabled = false
             // Test builds install next to the released app instead of replacing it.
             applicationIdSuffix = ".wakeaudio"
-            versionNameSuffix = "-preroll"
+            versionNameSuffix = "-wakeaudio"
             // The test build listens on its own port and sends the wake word audio by default,
             // so it can run on a device next to the released app.
             buildConfigField("boolean", "TEST_BUILD", "true")

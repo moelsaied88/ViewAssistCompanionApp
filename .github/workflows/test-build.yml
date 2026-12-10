@@ -62,8 +62,8 @@ jobs:
       - name: Publish as a pre-release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: test-preroll-${{ github.run_number }}
-          name: Wake word pre-roll test build ${{ github.run_number }}
+          tag_name: test-wakeaudio-${{ github.run_number }}
+          name: Wake word audio test build ${{ github.run_number }}
           body: Test build from the wake-word-preroll branch. Installs next to the released app.
           target_commitish: ${{ github.sha }}
           prerelease: true
