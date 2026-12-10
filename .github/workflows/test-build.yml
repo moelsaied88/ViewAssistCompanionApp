@@ -12,6 +12,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -47,3 +49,14 @@ jobs:
         with:
           name: vaca-test-apk
           path: app/build/outputs/apk/debug/*.apk
+
+      # A pre-release gives the APK a plain download link a device's browser can open.
+      - name: Publish as a pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: test-preroll-${{ github.run_number }}
+          name: Wake word pre-roll test build ${{ github.run_number }}
+          body: Test build from the wake-word-preroll branch. Installs next to the released app.
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          files: app/build/outputs/apk/debug/*.apk
