@@ -52,6 +52,14 @@ android {
     }
 
     signingConfigs {
+        // Throwaway key for test builds only, kept in the repo so every CI run signs the same way
+        // and a new test build can update the one already installed.
+        create("testDebug") {
+            storeFile = file("test-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         create("release") {
             storeFile = file(System.getenv("KEYSTORE_FILE") ?: "release.keystore")
             storePassword = System.getenv("KEYSTORE_PASSWORD")
@@ -64,8 +72,9 @@ android {
         debug {
             isMinifyEnabled = false
             // Test builds install next to the released app instead of replacing it.
-            applicationIdSuffix = ".wakeaudio"
-            versionNameSuffix = "-wakeaudio"
+            applicationIdSuffix = ".mictest"
+            versionNameSuffix = "-mictest"
+            signingConfig = signingConfigs.getByName("testDebug")
             // The test build listens on its own port and sends the wake word audio by default,
             // so it can run on a device next to the released app.
             buildConfigField("boolean", "TEST_BUILD", "true")
