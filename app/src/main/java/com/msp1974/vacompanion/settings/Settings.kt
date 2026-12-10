@@ -446,6 +446,13 @@ class APPConfig @Inject constructor(val context: Context) {
         onValueChangedListener(property, oldValue, newValue)
     }
 
+    // Recording mode for the built-in mic: "auto" keeps the normal choice, otherwise one of
+    // voice_recognition, mic, unprocessed, voice_communication or camcorder. Settable via the
+    // Wyoming settings push (audio_source), to compare how each mode sounds on a device.
+    var audioSourceMode: String by Delegates.observable("auto") { property, oldValue, newValue ->
+        onValueChangedListener(property, oldValue, newValue)
+    }
+
 
     // SharedPreferences
     var canSetScreenWritePermission: Boolean
@@ -651,6 +658,7 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["rtsp_password"]?.jsonPrimitive?.contentOrNull?.let { rtspPassword = it }
         settings["audio_output"]?.jsonPrimitive?.intOrNull?.let { audioOutputId = it }
         settings["audio_input"]?.jsonPrimitive?.intOrNull?.let { audioInputId = it }
+        settings["audio_source"]?.jsonPrimitive?.contentOrNull?.let { audioSourceMode = it }
         settings["sendspin_enabled"]?.jsonPrimitive?.booleanOrNull?.let { sendspinEnabled = it }
         settings["sendspin_preferred_server"]?.jsonPrimitive?.contentOrNull?.let { sendspinPreferredServer = it }
         settings["sendspin_overlay_enabled"]?.jsonPrimitive?.booleanOrNull?.let { sendspinOverlayEnabled = it }

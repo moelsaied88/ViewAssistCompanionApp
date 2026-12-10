@@ -31,6 +31,18 @@ object VACAAudioFormat {
     const val BLUETOOTH_AUDIO_SOURCE = MediaRecorder.AudioSource.VOICE_COMMUNICATION
     const val FALLBACK_AUDIO_SOURCE = MediaRecorder.AudioSource.MIC
 
+    /** Maps an audio_source setting value to an AudioSource, or null for "auto". */
+    fun audioSourceForMode(mode: String): Int? {
+        return when (mode) {
+            "voice_recognition" -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+            "mic" -> MediaRecorder.AudioSource.MIC
+            "unprocessed" -> MediaRecorder.AudioSource.UNPROCESSED
+            "voice_communication" -> MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            "camcorder" -> MediaRecorder.AudioSource.CAMCORDER
+            else -> null
+        }
+    }
+
     const val DEFAULT_BUFFER_SIZE_IN_SHORTS = 1280
 
     fun getAudioSourceName(source: Int): String {
@@ -38,7 +50,10 @@ object VACAAudioFormat {
             MediaRecorder.AudioSource.VOICE_RECOGNITION -> "Voice Recognition"
             MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "Voice Communication"
             MediaRecorder.AudioSource.MIC -> "Mic"
-            else -> "UNKNOWN"
+            MediaRecorder.AudioSource.UNPROCESSED -> "Unprocessed"
+            MediaRecorder.AudioSource.CAMCORDER -> "Camcorder"
+            MediaRecorder.AudioSource.DEFAULT -> "Default"
+            else -> "UNKNOWN ($source)"
         }
     }
 }

@@ -6,6 +6,7 @@ import android.content.Context
 import android.media.AudioRecord
 import android.media.audiofx.AcousticEchoCanceler
 import androidx.annotation.RequiresPermission
+import com.msp1974.vacompanion.BuildConfig
 import com.msp1974.vacompanion.device.DeviceManager
 import com.msp1974.vacompanion.device.FunctionClasses
 import com.msp1974.vacompanion.device.UnsupportedFunctionsDevice
@@ -112,6 +113,7 @@ class MicrophoneInput (
         }
         micController.applyPreferredDevice(record, preferred.device)
         setupAudioEffects(record)
+        if (BuildConfig.TEST_BUILD) MicReport.logOnce(context)
 
         if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
             record.startRecording()
@@ -119,6 +121,7 @@ class MicrophoneInput (
             Timber.w("Microphone already started")
         }
         Timber.i("Microphone started")
+        if (BuildConfig.TEST_BUILD) MicReport.logActive(record)
         return record
     }
 
@@ -157,6 +160,7 @@ class MicrophoneInput (
         if (readCount > 0) {
             val frame = audioBuffer.copyOfRange(0, readCount)
             level?.update(frame, sampleRateInHz)
+            if (BuildConfig.TEST_BUILD) MicReport.level(frame, sampleRateInHz)
             if (applyEnhancement) {
                 // Too quiet to be speech: send silence, and leave WebRTC alone so its gain doesn't
                 // wind up on the noise.

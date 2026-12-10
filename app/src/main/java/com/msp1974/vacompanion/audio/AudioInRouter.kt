@@ -227,6 +227,9 @@ class AudioInRouter(
         } else if (event.eventName == "audioInputId") {
             Timber.d("Preferred mic input id setting changed, re-evaluating preferred microphone")
             scheduleEvaluate()
+        } else if (event.eventName == "audioSourceMode") {
+            Timber.i("Recording mode changed to ${deviceManager.config.audioSourceMode}, restarting microphone")
+            debounceHandler.post { onPreferredMicrophoneChanged() }
         }
     }
 
@@ -247,6 +250,8 @@ class AudioInRouter(
     private fun resolveAudioSource(device: AudioDeviceInfo?): Int {
         return when {
             device != null && isBluetoothMic(device) -> VACAAudioFormat.BLUETOOTH_AUDIO_SOURCE
+            VACAAudioFormat.audioSourceForMode(deviceManager.config.audioSourceMode) != null ->
+                VACAAudioFormat.audioSourceForMode(deviceManager.config.audioSourceMode)!!
             deviceManager.deviceInfo.software.isAndroidThings -> VACAAudioFormat.FALLBACK_AUDIO_SOURCE
             else -> VACAAudioFormat.DEFAULT_AUDIO_SOURCE
         }
