@@ -66,12 +66,16 @@ android {
             // Test builds install next to the released app instead of replacing it.
             applicationIdSuffix = ".preroll"
             versionNameSuffix = "-preroll"
+            // The test build listens on its own port and sends the wake word audio by default,
+            // so it can run on a device next to the released app.
+            buildConfigField("boolean", "TEST_BUILD", "true")
             ndk {
                 abiFilters.add("arm64-v8a")
                 abiFilters.add("armeabi-v7a")
             }
         }
         release {
+            buildConfigField("boolean", "TEST_BUILD", "false")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

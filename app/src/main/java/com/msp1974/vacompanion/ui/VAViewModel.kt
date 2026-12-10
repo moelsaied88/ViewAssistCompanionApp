@@ -574,7 +574,7 @@ class VAViewModel @Inject constructor(
                 appInfo = mapOf(
                     "Version" to deviceInfo.software.appVersion,
                     "IP Address" to (if (Helpers.isNetworkAvailable(config.context)) Helpers.getIpv4HostAddress() else ""),
-                    "Port" to APPConfig.SERVER_PORT.toString(),
+                    "Port" to config.serverPort.toString(),
                     "Device ID" to config.uuid,
                     "Paired to" to config.pairedDeviceId,
                 )

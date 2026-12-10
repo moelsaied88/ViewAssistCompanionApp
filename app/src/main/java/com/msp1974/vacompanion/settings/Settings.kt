@@ -1,5 +1,6 @@
 package com.msp1974.vacompanion.settings
 
+import com.msp1974.vacompanion.BuildConfig
 import com.msp1974.vacompanion.audio.MicGate
 import com.msp1974.vacompanion.audio.MicLevelMonitor
 import com.msp1974.vacompanion.audio.WakeLevelCalibration
@@ -60,7 +61,8 @@ class APPConfig @Inject constructor(val context: Context) {
     // Constant values
     val name = NAME
     //val version = getPackageInfo(context, context.packageName)?.versionName.toString()
-    val serverPort = SERVER_PORT
+    // A test build uses the next port, so it can run next to the released app.
+    val serverPort = if (BuildConfig.TEST_BUILD) SERVER_PORT + 1 else SERVER_PORT
 
     // Versions
     var integrationVersion: String = "0.0.0"
@@ -249,7 +251,7 @@ class APPConfig @Inject constructor(val context: Context) {
     // Send the wake word's own audio at the start of the pipeline, so Home Assistant can check it.
     // Off by default: it needs an integration that tells Home Assistant how long that audio is.
     var sendWakeWordAudio: Boolean
-        get() = this.sharedPrefs.getBoolean("send_wake_word_audio", false)
+        get() = this.sharedPrefs.getBoolean("send_wake_word_audio", BuildConfig.TEST_BUILD)
         set(value) {
             val old = sendWakeWordAudio
             this.sharedPrefs.edit { putBoolean("send_wake_word_audio", value) }
