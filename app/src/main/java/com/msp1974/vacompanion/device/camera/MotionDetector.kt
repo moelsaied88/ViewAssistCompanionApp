@@ -6,6 +6,7 @@ import com.msp1974.vacompanion.device.MotionDetectionEngine
 import com.msp1974.vacompanion.device.MotionDetectionEngine.Companion.MOTION_INTERVAL_TIMEOUT
 import com.msp1974.vacompanion.device.MotionDetectionMode
 import com.msp1974.vacompanion.device.MotionResult
+import com.msp1974.vacompanion.device.WaveDetector
 import com.msp1974.vacompanion.settings.APPConfig
 import com.msp1974.vacompanion.utils.Event
 import com.msp1974.vacompanion.utils.EventListener
@@ -34,6 +35,12 @@ class MotionDetector(
     companion object {
         private const val TARGET_ANALYSIS_FPS = 4
         private const val ANALYSIS_FRAME_INTERVAL_NS = 1_000_000_000L / TARGET_ANALYSIS_FPS
+
+        // "Wave to stop" looks at more frames than motion detection: a wave turns three times
+        // in a second or so, and at 4 frames a second the hand is at the other end each time.
+        private const val WAVE_FRAME_INTERVAL_NS = 50_000_000L
+        // A previous frame older than this is too far apart to compare with.
+        private const val WAVE_MAX_FRAME_GAP_NS = 400_000_000L
     }
 
     private val job = SupervisorJob()
@@ -52,6 +59,14 @@ class MotionDetector(
     private var motionDetected = false
 
     private var nextAnalysisTimestampNs = 0L
+
+    // "Wave to stop": a tiny greyscale copy of the last frame, compared with the next one. Kept in
+    // memory only; frames are never saved or sent anywhere. Used on the analysis thread only.
+    private val waveDetector = WaveDetector()
+    private var waveFrame: IntArray? = null
+    private var waveFrameTimestampNs = 0L
+    // Set from other threads (stop, mode change); the analysis thread does the reset.
+    @Volatile private var waveResetPending = false
 
     init {
         config.eventBroadcaster.addListener(this)
@@ -88,6 +103,7 @@ class MotionDetector(
         faceDetected = false
         lastDetection = 0
         motionEngine.reset()
+        resetWave()
         config.eventBroadcaster.notifyEvent(Event("motion", oldValue = false, newValue = false))
         Timber.i("MotionDetector: stopped")
     }
@@ -106,6 +122,14 @@ class MotionDetector(
 
     private fun processImageProxy(image: ImageProxy) {
         val timestampNs = image.imageInfo.timestamp
+        // Before the frame rate limit below, which would leave too few frames to see a wave.
+        if (config.waveToStop && settleDelayJob?.isActive != true) {
+            try {
+                checkForWave(image, timestampNs)
+            } catch (e: Exception) {
+                Timber.e("MotionDetector: wave check failed: $e")
+            }
+        }
         if (nextAnalysisTimestampNs == 0L) {
             nextAnalysisTimestampNs = timestampNs
         }
@@ -175,6 +199,39 @@ class MotionDetector(
         }
     }
 
+    /**
+     * "Wave to stop": shrinks the frame's brightness to a small greyscale picture, compares it with
+     * the previous one and tells [WaveDetector] where the change is. A wave found is announced as
+     * a "wave" event; what it stops (if anything) is decided by whoever acts on it. Works the same
+     * in motion and face mode, on the frames this analyzer already gets.
+     */
+    private fun checkForWave(image: ImageProxy, timestampNs: Long) {
+        if (waveResetPending) {
+            waveResetPending = false
+            waveFrame = null
+            waveFrameTimestampNs = 0L
+            waveDetector.reset()
+        }
+        if (timestampNs - waveFrameTimestampNs < WAVE_FRAME_INTERVAL_NS) return
+        val plane = image.planes[0]
+        val grid = WaveDetector.sampleGrid(plane.buffer, plane.rowStride, plane.pixelStride, image.width, image.height)
+        val previous = waveFrame?.takeIf { timestampNs - waveFrameTimestampNs <= WAVE_MAX_FRAME_GAP_NS }
+        waveFrame = grid
+        waveFrameTimestampNs = timestampNs
+        if (previous == null) return
+        // Side to side for the person in front of the device is the frame's vertical when the
+        // frame is a quarter turn from upright.
+        val alongX = image.imageInfo.rotationDegrees % 180 == 0
+        val sample = WaveDetector.measure(previous, grid, alongX)
+        val wave = waveDetector.addSample(timestampNs / 1_000_000, sample) ?: return
+        config.eventBroadcaster.notifyEvent(Event("wave", "", wave))
+    }
+
+    /** Forgets the wave in progress, from any thread: the camera's picture has changed. */
+    private fun resetWave() {
+        waveResetPending = true
+    }
+
     private fun handleFaceDetection(currentDetected: Boolean) {
         var sendBroadcast = false
         if (currentDetected) {
@@ -231,6 +288,7 @@ class MotionDetector(
                     Timber.i("MotionDetector: switching mode to $mode")
                     motionEngine.detectorMode = if (mode == "face") MotionDetectionMode.FACE_DETECTION else MotionDetectionMode.PIXEL_DIFF
                     motionEngine.reset()
+                    resetWave()
                     startSettleDelay()
                 }
             }

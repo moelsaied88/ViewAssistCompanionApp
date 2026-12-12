@@ -7,6 +7,7 @@ import com.msp1974.vacompanion.settings.APPConfig
 import com.msp1974.vacompanion.ui.VAViewModel
 
 private const val VOICE = "Voice assistant"
+private const val CAMERA = "Camera"
 
 // Features that are still being tried out, so that each can be switched off if it causes trouble.
 fun experimentalConfig(vm: VAViewModel): ConfigSection {
@@ -65,6 +66,10 @@ fun experimentalConfig(vm: VAViewModel): ConfigSection {
                 options = APPConfig.DUCK_ZONES.map { ConfigOption(it, it) },
                 get = { c.duckZone }, set = { c.duckZone = it })
                 .enabledWhen { c.duckScope == APPConfig.DUCK_SCOPE_ZONE },
+            ConfigItem.Toggle(CAMERA, "Wave to stop",
+                "Wave your hand side to side close to the camera to stop the assistant's reply, or the music this device is playing. Home Assistant gets a 'wave' event. Works only while camera motion detection is set to motion or face; with it off, this does nothing. The camera's frames stay on this device",
+                Icons.Default.WavingHand, key = "wave_to_stop",
+                get = { c.waveToStop }, set = { c.waveToStop = it }),
         )
     )
 }

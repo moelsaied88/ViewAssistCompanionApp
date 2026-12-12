@@ -361,6 +361,9 @@ class MusicPlayerService : Service(), EventListener {
         }
     }
 
+    /** Whether music is playing now. Main thread only, like everything that touches ExoPlayer. */
+    fun isPlaying(): Boolean = mediaPlayer?.isPlaying == true
+
     fun pause() {
         Timber.d("Pausing music")
         abandonAudioFocus()

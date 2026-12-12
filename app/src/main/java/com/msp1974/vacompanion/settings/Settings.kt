@@ -381,6 +381,17 @@ class APPConfig @Inject constructor(val context: Context) {
         set(value) = this.sharedPrefs.edit { putBoolean("wifi_root_failed", value) }
 
 
+    // Wave a hand close to the camera to stop the assistant's reply or this device's music. On by
+    // default; works only while motion or face detection has the camera running. Stored on the
+    // device, so it survives a restart.
+    var waveToStop: Boolean
+        get() = this.sharedPrefs.getBoolean("wave_to_stop", true)
+        set(value) {
+            val old = waveToStop
+            this.sharedPrefs.edit { putBoolean("wave_to_stop", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("waveToStop", old, value))
+        }
+
     var enableMotionDetection: Boolean by Delegates.observable(false) { property, oldValue, newValue ->
         onValueChangedListener(property, oldValue, newValue)
     }

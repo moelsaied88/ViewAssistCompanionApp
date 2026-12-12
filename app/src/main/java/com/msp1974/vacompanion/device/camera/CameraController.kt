@@ -102,6 +102,9 @@ class CameraController(
                         onOrientationChanged()
                     }
                     "camera_mirror", "cameraMirror" -> surfaceTee.userMirror = config.cameraMirror
+                    // "Wave to stop" changes the frame rate of analysis on its own (see
+                    // rebindSource); with a preview or stream the rate is theirs and stays.
+                    "waveToStop" -> if (analyzer != null && outputs.isEmpty()) scheduleRebind()
                 }
             }
         })
@@ -304,7 +307,11 @@ class CameraController(
         // Boost exposure only for the low-res motion/face analysis path - a preview/encoder
         // output wants a natural exposure.
         val boostExposure = !needsPreview && config.motionDetectionMode != "face"
-        val fps = if (needsPreview) encoderFps ?: PREVIEW_FPS else ANALYSIS_ONLY_FPS
+        // A wave turns back and forth faster than 4 frames a second can follow, so "wave to stop"
+        // asks for the preview rate. Motion/face detection itself still analyses only 4 frames a
+        // second (MotionDetector); the extra frames only feed the cheap wave check.
+        val analysisFps = if (config.waveToStop) WAVE_ANALYSIS_FPS else ANALYSIS_ONLY_FPS
+        val fps = if (needsPreview) encoderFps ?: PREVIEW_FPS else analysisFps
 
         // Opening or closing the camera can block for seconds (see Camera2DirectSource), so never
         // on the main thread.
@@ -396,6 +403,7 @@ class CameraController(
         private const val TEE_TIMEOUT_SECONDS = 3L
         private const val REBIND_DEBOUNCE_MS = 300L
         private const val ANALYSIS_ONLY_FPS = 4
+        private const val WAVE_ANALYSIS_FPS = 15
         private const val PREVIEW_FPS = 15
         private const val REBIND_FAILURE_BACKOFF_BASE_MS = 5_000L
         private const val REBIND_FAILURE_BACKOFF_MAX_MS = 60_000L

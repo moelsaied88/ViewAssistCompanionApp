@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.AudioManager
 import com.msp1974.vacompanion.device.DeviceManager
 import com.msp1974.vacompanion.device.VolumeManager
+import com.msp1974.vacompanion.device.WaveDetection
+import com.msp1974.vacompanion.players.MusicPlayerService
 import com.msp1974.vacompanion.utils.Event
 import com.msp1974.vacompanion.utils.EventListener
 import com.msp1974.vacompanion.utils.SoundControl
@@ -22,6 +24,7 @@ import kotlinx.serialization.json.putJsonObject
 import timber.log.Timber
 import java.time.Instant
 import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 
 
@@ -75,6 +78,39 @@ class SatelliteCustomEventHandler(
         }
         volumeManager.setVolume(AudioManager.STREAM_MUSIC, config.musicVolume)
         volumeManager.setVolume(AudioManager.STREAM_ALARM, config.alarmVolume)
+    }
+
+    /**
+     * A hand wave in front of the camera ("wave to stop"). Stops the assistant's reply if there is
+     * one, otherwise pauses this device's music, and tells Home Assistant which it did. With
+     * nothing to stop, the wave is ignored. One wave stops one thing: the reply comes first, as
+     * the music is ducked under it anyway.
+     */
+    private suspend fun handleWave(wave: WaveDetection) {
+        val detected = "Wave: detected (reversals=${wave.reversals}, area=${(wave.area * 100).roundToInt()}%)"
+        val voicePlayer = satellite.mediaManager.voicePlayer
+        val responding = satellite.isResponding()
+        val action = if (responding || voicePlayer.isPlaying()) {
+            Timber.i("$detected, stopping reply")
+            // The same stop as a stop word or a wake word heard mid-reply: HA is told the audio
+            // has stopped, and the pipeline's end stops the voice player and unducks the music.
+            satellite.stopAudioPipeline()
+            if (!responding) voicePlayer.stop()
+            "stopped_reply"
+        } else if (withContext(Dispatchers.Main) { MusicPlayerService.sInstance?.isPlaying() == true }) {
+            Timber.i("$detected, stopping music")
+            // Paused rather than stopped, so Home Assistant can carry on with it.
+            withContext(Dispatchers.Main) { MusicPlayerService.sInstance?.pause() }
+            "stopped_music"
+        } else if (config.sendspinPlaying) {
+            Timber.i("$detected, stopping music (Sendspin)")
+            config.eventBroadcaster.notifyEvent(Event("sendspinCommand", "", "pause"))
+            "stopped_music"
+        } else {
+            Timber.d("$detected, nothing playing, ignored")
+            return
+        }
+        satellite.sendCustomEvent("wave", buildJsonObject { put("action", action) })
     }
 
     override fun onEventTriggered(event: Event) {
@@ -215,6 +251,10 @@ class SatelliteCustomEventHandler(
                         }
                     )
                 }
+            }
+            "wave" -> {
+                val wave = event.newValue as? WaveDetection
+                if (wave != null) scope.launch { handleWave(wave) }
             }
             "proximity" -> {
                 val value = event.newValue as? Float
