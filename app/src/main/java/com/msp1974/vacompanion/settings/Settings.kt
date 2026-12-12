@@ -1,6 +1,7 @@
 package com.msp1974.vacompanion.settings
 
 import com.msp1974.vacompanion.BuildConfig
+import com.msp1974.vacompanion.audio.EchoCancellerMode
 import com.msp1974.vacompanion.audio.MicGate
 import com.msp1974.vacompanion.audio.MicLevelMonitor
 import com.msp1974.vacompanion.audio.WakeLevelCalibration
@@ -258,6 +259,21 @@ class APPConfig @Inject constructor(val context: Context) {
             this.sharedPrefs.edit { putBoolean("echo_cancellation", value) }
             if (old != value) eventBroadcaster.notifyEvent(Event("echoCancellation", old, value))
         }
+
+    // Which echo canceller the microphone uses (an [EchoCancellerMode] key): WebRTC's, LocalVQE's
+    // neural one, the neural one then WebRTC's (default), or none. Stored on the device; read when
+    // the microphone starts, and a change restarts it.
+    var echoCanceller: String
+        get() = EchoCancellerMode.fromKey(this.sharedPrefs.getString("echo_canceller", null)).key
+        set(value) {
+            val old = echoCanceller
+            this.sharedPrefs.edit { putString("echo_canceller", EchoCancellerMode.fromKey(value).key) }
+            if (old != echoCanceller) eventBroadcaster.notifyEvent(Event("echoCanceller", old, echoCanceller))
+        }
+
+    /** The echo canceller to use: none when [echoCancellation] is off, else [echoCanceller]. */
+    val echoCancellerMode: EchoCancellerMode
+        get() = if (!echoCancellation) EchoCancellerMode.OFF else EchoCancellerMode.fromKey(echoCanceller)
 
     // Barge-in: saying the wake word while the assistant's reply is playing stops the reply and
     // starts a new request. Off, the wake word only stops the reply. On by default. Stored on the

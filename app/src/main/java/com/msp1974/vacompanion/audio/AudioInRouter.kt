@@ -234,6 +234,9 @@ class AudioInRouter(
             // So that switching it off takes AEC3 out at once, for comparing with and without it.
             Timber.i("Echo cancellation changed to ${deviceManager.config.echoCancellation}, restarting microphone")
             debounceHandler.post { onPreferredMicrophoneChanged() }
+        } else if (event.eventName == "echoCanceller") {
+            Timber.i("Echo canceller changed to ${deviceManager.config.echoCanceller}, restarting microphone")
+            debounceHandler.post { onPreferredMicrophoneChanged() }
         } else if (event.eventName == "useBothMics") {
             Timber.i("Use both microphones changed to ${deviceManager.config.useBothMics}, restarting microphone")
             debounceHandler.post { onPreferredMicrophoneChanged() }

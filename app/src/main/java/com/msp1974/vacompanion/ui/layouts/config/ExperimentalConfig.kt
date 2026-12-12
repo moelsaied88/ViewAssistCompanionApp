@@ -2,6 +2,7 @@ package com.msp1974.vacompanion.ui.layouts.config
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import com.msp1974.vacompanion.audio.EchoCancellerMode
 import com.msp1974.vacompanion.audio.MicGate
 import com.msp1974.vacompanion.settings.APPConfig
 import com.msp1974.vacompanion.ui.VAViewModel
@@ -23,6 +24,12 @@ fun experimentalConfig(vm: VAViewModel): ConfigSection {
                 "Take the sound this device is playing itself (music, Sendspin, spoken replies) out of what the microphone hears, so the wake word works while it plays. Off, only noise suppression and gain control are applied. The microphone restarts when you change it",
                 Icons.Default.SurroundSound, key = "echo_cancellation",
                 get = { c.echoCancellation }, set = { c.echoCancellation = it }),
+            ConfigItem.Options(VOICE, "Echo canceller",
+                "Which echo canceller takes this device's own playback out of the microphone. Neural uses a small on-device neural network (LocalVQE), which goes back to WebRTC by itself if it can't run or does little. Neural, then WebRTC runs both, one after the other. The microphone restarts when you change it",
+                Icons.Default.SurroundSound, key = "echo_canceller",
+                options = EchoCancellerMode.entries.map { ConfigOption(it.key, it.label) },
+                get = { c.echoCanceller }, set = { c.echoCanceller = it })
+                .enabledWhen { c.echoCancellation },
             ConfigItem.Toggle(VOICE, "Interrupt with wake word",
                 "Say the wake word while the assistant is answering to stop the answer and start a new request. Off, the wake word only stops the answer",
                 Icons.Default.PanTool, key = "barge_in",
