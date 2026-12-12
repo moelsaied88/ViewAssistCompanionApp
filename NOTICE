@@ -12,3 +12,9 @@ The LiveKit wake word engine runs models from livekit-wakeword
 (https://github.com/livekit/livekit-wakeword), Copyright 2025-2026 LiveKit, Inc.,
 licensed under the Apache License, Version 2.0. The bundled hey_livekit.onnx model
 and its LICENSE and NOTICE files are in app/src/main/assets/livekit/.
+
+The neural echo canceller is LocalVQE (https://github.com/localai-org/LocalVQE),
+Copyright 2024-2026 Richard Sherwood Palethorpe, licensed under the Apache License,
+Version 2.0, built with ggml (https://github.com/ggml-org/ggml), licensed under the
+MIT License. Its source is fetched at build time; the bundled GTCRN-AEC model and the
+LICENSE and NOTICE files are in localvqe/src/main/assets/localvqe/.
