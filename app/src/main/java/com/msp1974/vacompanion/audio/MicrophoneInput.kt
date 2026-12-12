@@ -88,8 +88,9 @@ class MicrophoneInput (
     // leaves AEC3 out of it entirely (noise suppression and gain control stay on). A change to the
     // setting restarts the microphone, which starts WebRTC again with or without it.
     @Volatile
-    private var webRtc: WebRtcMicProcessor? = WebRtcMicProcessor.create(config.echoCancellation)
+    private var webRtc: WebRtcMicProcessor? = WebRtcMicProcessor.create(config.echoCancellerMode, context)
     private var audioDSP = AudioDSP()
+    private val captureClock = CaptureClock()
 
     // Owns all microphone device selection, the AudioDeviceCallback, and Bluetooth SCO -
     // MicrophoneInput is deliberately blind to any of that beyond calling
@@ -211,14 +212,15 @@ class MicrophoneInput (
         }
     }
 
-    // The echo cancellation setting only takes effect when WebRTC is started, so start it again
-    // when the setting no longer matches. Called with audioRecordLock held, before the new
-    // AudioRecord is set up (its effects log reads which echo canceller is in use).
+    // The echo cancellation settings only take effect when WebRTC is started, so start it again
+    // when they no longer match. Called with audioRecordLock held, before the new AudioRecord is
+    // set up (its effects log reads which echo canceller is in use).
     private fun restartWebRtcIfSettingChanged() {
         val current = webRtc ?: return
-        if (current.echoCancellation == config.echoCancellation) return
-        Timber.i("Echo cancellation changed to ${config.echoCancellation}, restarting WebRTC audio processing")
-        webRtc = WebRtcMicProcessor.create(config.echoCancellation)
+        val mode = config.echoCancellerMode
+        if (current.echoMode == mode) return
+        Timber.i("Echo canceller changed to $mode, restarting WebRTC audio processing")
+        webRtc = WebRtcMicProcessor.create(mode, context)
         runCatching { current.close() }
             .onFailure { Timber.w(it, "Error releasing WebRTC audio processing") }
     }
@@ -237,6 +239,8 @@ class MicrophoneInput (
         val audioBuffer = ShortArray(if (combiner != null) bufferSize * 2 else bufferSize)
         val readCount = audioRecord.read(audioBuffer, 0, audioBuffer.size)
         if (readCount > 0) {
+            // When the last sample read was recorded, to match the echo reference to it.
+            val captureEnd = captureClock.endOfRead(audioRecord, if (combiner != null) readCount / 2 else readCount, sampleRateInHz)
             val frame = if (combiner != null) {
                 combiner.combine(audioBuffer, readCount / 2, hold = webRtc?.referenceAudible == true)
             } else {
@@ -248,7 +252,7 @@ class MicrophoneInput (
                 // Every frame goes through WebRTC, even one the gate will silence: the echo
                 // canceller takes one reference frame per capture frame, and skipping capture
                 // frames while the reference timeline moves on would cost it its alignment.
-                val processed = webRtc?.process(frame) ?: frame
+                val processed = webRtc?.process(frame, captureEnd) ?: frame
                 // Too quiet to be speech: send silence. Judged on the raw level, before gain.
                 if (!gate.isOpen(frame, config.micMinLevel)) return ShortArray(frame.size)
                 // WebRTC levels the signal to a fixed output level; the mic gain setting then

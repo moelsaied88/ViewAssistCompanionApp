@@ -1,5 +1,6 @@
 package com.msp1974.vacompanion.audio
 
+import android.content.Context
 import com.viewassist.webrtc.WebRtcApm
 import timber.log.Timber
 import kotlin.math.pow
@@ -30,12 +31,19 @@ class WebRtcMicProcessor(
         val setStreamDelay: (delayMs: Int) -> Int,
         // AEC3's {ERL, ERLE, delay ms, residual echo likelihood}, or null if unavailable.
         val statistics: () -> DoubleArray? = { null },
+        // Runs first: lines the reference up, runs the neural canceller if the setting uses it,
+        // and gives AEC3 its reference in place of [reader].
+        val stage: EchoCancellerStage? = null,
     )
 
     private var closed = false
 
     /** Whether this processor cancels the echo of the app's own playback. */
     val echoCancellation: Boolean get() = echo != null
+
+    /** The "Echo canceller" setting this processor was started with. */
+    val echoMode: EchoCancellerMode
+        get() = echo?.stage?.mode ?: if (echo != null) EchoCancellerMode.WEBRTC else EchoCancellerMode.OFF
 
     // Reference frames for the capture frames being processed, reused between calls.
     private var reference = ShortArray(0)
@@ -61,13 +69,17 @@ class WebRtcMicProcessor(
      * Serialised with [close]: the native module is not safe to use once released.
      */
     @Synchronized
-    fun process(input: ShortArray): ShortArray {
-        val out = input.copyOf()
-        if (closed) return out
+    fun process(input: ShortArray, captureEndNanos: Long = System.nanoTime()): ShortArray {
+        if (closed) return input.copyOf()
+        val stage = echo?.stage
+        // The neural canceller (if on) goes first; what AEC3 sees and is compared with is its output.
+        val captured = stage?.process(input, captureEndNanos) ?: input
+        val out = captured.copyOf()
         val frames = out.size / FRAME_SAMPLES
         if (echo != null && frames > 0) {
             if (reference.size < frames * FRAME_SAMPLES) reference = ShortArray(frames * FRAME_SAMPLES)
-            referenceAudible = echo.reader.read(reference, frames) > 0
+            val audible = stage?.aec3Reference(reference, frames) ?: echo.reader.read(reference, frames)
+            referenceAudible = audible > 0
         }
         var offset = 0
         while (offset + FRAME_SAMPLES <= out.size) {
@@ -86,7 +98,7 @@ class WebRtcMicProcessor(
                 Timber.w("WebRTC frame processing returned $result")
                 break
             }
-            if (echo != null) stats.onFrame(reference, offset, input, out, offset)
+            if (echo != null) stats.onFrame(reference, offset, captured, out, offset)
             offset += FRAME_SAMPLES
         }
         if (echo != null && stats.framesSeen >= STATS_FRAMES) {
@@ -105,6 +117,7 @@ class WebRtcMicProcessor(
     override fun close() {
         if (closed) return
         closed = true
+        runCatching { echo?.stage?.close() }
         runCatching { closeNative() }
     }
 
@@ -137,7 +150,17 @@ class WebRtcMicProcessor(
          * doesn't support. The microphone then carries on without gain control or noise
          * suppression.
          */
-        fun create(echoCancellation: Boolean = true): WebRtcMicProcessor? = try {
+        fun create(echoCancellation: Boolean = true): WebRtcMicProcessor? =
+            create(if (echoCancellation) EchoCancellerMode.WEBRTC else EchoCancellerMode.OFF, null)
+
+        /**
+         * As above, for the "Echo canceller" setting [mode]. With [context], an
+         * [EchoCancellerStage] runs ahead of AEC3, loading the neural canceller if [mode] uses
+         * it. AEC3 is on in every mode but [EchoCancellerMode.OFF], since it takes over when the
+         * neural canceller can't run.
+         */
+        fun create(mode: EchoCancellerMode, context: Context?): WebRtcMicProcessor? = try {
+            val echoCancellation = mode != EchoCancellerMode.OFF
             val config = WebRtcApm.Config().apply {
                 aecEnabled = echoCancellation
                 nsEnabled = true
@@ -150,8 +173,12 @@ class WebRtcMicProcessor(
             val apm = WebRtcApm(config)
             Timber.i("WebRTC audio processing started")
             val echo = if (echoCancellation) {
-                Timber.i("AEC: WebRTC echo cancellation (AEC3) on, reference from this app's players (EchoRef)")
-                EchoFeed(EchoReference.shared.newReader(), apm::processRenderStream, apm::setStreamDelay, apm::getEchoStatistics)
+                Timber.i("AEC: echo canceller $mode (AEC3 on), reference from this app's players (EchoRef)")
+                val reader = EchoReference.shared.newReader()
+                val stage = context?.applicationContext?.let { app ->
+                    EchoCancellerStage(mode, reader, if (mode.usesNeural) ({ LocalVqeLoader.load(app) }) else null)
+                }
+                EchoFeed(reader, apm::processRenderStream, apm::setStreamDelay, apm::getEchoStatistics, stage)
             } else {
                 Timber.i("AEC: WebRTC echo cancellation off")
                 null
