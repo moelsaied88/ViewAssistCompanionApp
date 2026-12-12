@@ -76,6 +76,16 @@ fun experimentalConfig(vm: VAViewModel): ConfigSection {
                 "Wave your hand side to side close to the camera to stop the assistant's reply, or the music this device is playing. Home Assistant gets a 'wave' event. Works only while camera motion detection is set to motion or face; with it off, this does nothing. The camera's frames stay on this device",
                 Icons.Default.WavingHand, key = "wave_to_stop",
                 get = { c.waveToStop }, set = { c.waveToStop = it }),
+            ConfigItem.Options(CAMERA, "Wave sensitivity",
+                "How easily a wave counts. High: back, forth and back, from a little further away. Low: back and forth twice, close to the camera, which is least likely to be set off by someone moving nearby",
+                Icons.Default.Tune, key = "wave_sensitivity",
+                options = listOf(
+                    ConfigOption("low", "Low"),
+                    ConfigOption("normal", "Normal"),
+                    ConfigOption("high", "High"),
+                ),
+                get = { c.waveSensitivity }, set = { c.waveSensitivity = it })
+                .enabledWhen { c.waveToStop },
         )
     )
 }

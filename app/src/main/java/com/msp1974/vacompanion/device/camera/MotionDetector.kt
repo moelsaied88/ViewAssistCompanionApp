@@ -7,6 +7,9 @@ import com.msp1974.vacompanion.device.MotionDetectionEngine.Companion.MOTION_INT
 import com.msp1974.vacompanion.device.MotionDetectionMode
 import com.msp1974.vacompanion.device.MotionResult
 import com.msp1974.vacompanion.device.WaveDetector
+import com.msp1974.vacompanion.device.WaveThresholds
+import com.msp1974.vacompanion.players.MusicPlayerService
+import com.msp1974.vacompanion.players.VoicePlayerService
 import com.msp1974.vacompanion.settings.APPConfig
 import com.msp1974.vacompanion.utils.Event
 import com.msp1974.vacompanion.utils.EventListener
@@ -41,6 +44,8 @@ class MotionDetector(
         private const val WAVE_FRAME_INTERVAL_NS = 50_000_000L
         // A previous frame older than this is too far apart to compare with.
         private const val WAVE_MAX_FRAME_GAP_NS = 400_000_000L
+        // How often the "Wave stats" line is logged.
+        private const val WAVE_STATS_INTERVAL_NS = 10_000_000_000L
     }
 
     private val job = SupervisorJob()
@@ -62,11 +67,17 @@ class MotionDetector(
 
     // "Wave to stop": a tiny greyscale copy of the last frame, compared with the next one. Kept in
     // memory only; frames are never saved or sent anywhere. Used on the analysis thread only.
-    private val waveDetector = WaveDetector()
+    private var waveSensitivity = ""
+    private var waveThresholds = WaveThresholds.HIGH
+    private var waveDetector = WaveDetector(waveThresholds)
     private var waveFrame: IntArray? = null
     private var waveFrameTimestampNs = 0L
     // Set from other threads (stop, mode change); the analysis thread does the reset.
     @Volatile private var waveResetPending = false
+    // For the "Wave stats" line: frames the analyzer got and frames compared since it was logged.
+    private var waveStatsStartNs = 0L
+    private var waveStatsFrames = 0
+    private var waveStatsCompared = 0
 
     init {
         config.eventBroadcaster.addListener(this)
@@ -123,9 +134,10 @@ class MotionDetector(
     private fun processImageProxy(image: ImageProxy) {
         val timestampNs = image.imageInfo.timestamp
         // Before the frame rate limit below, which would leave too few frames to see a wave.
-        if (config.waveToStop && settleDelayJob?.isActive != true) {
+        if (config.waveToStop) {
             try {
-                checkForWave(image, timestampNs)
+                if (settleDelayJob?.isActive != true) checkForWave(image, timestampNs)
+                logWaveStats(timestampNs)
             } catch (e: Exception) {
                 Timber.e("MotionDetector: wave check failed: $e")
             }
@@ -206,11 +218,22 @@ class MotionDetector(
      * in motion and face mode, on the frames this analyzer already gets.
      */
     private fun checkForWave(image: ImageProxy, timestampNs: Long) {
+        // The setting is read here, on the analysis thread, so a change applies from the next frame.
+        val sensitivity = config.waveSensitivity
+        if (sensitivity != waveSensitivity) {
+            waveSensitivity = sensitivity
+            waveThresholds = WaveThresholds.forSensitivity(sensitivity)
+            waveDetector = WaveDetector(waveThresholds)
+            Timber.i("Wave: sensitivity $sensitivity ($waveThresholds)")
+        }
         if (waveResetPending) {
             waveResetPending = false
             waveFrame = null
             waveFrameTimestampNs = 0L
             waveDetector.reset()
+            waveStatsStartNs = 0L
+            waveStatsFrames = 0
+            waveStatsCompared = 0
         }
         if (timestampNs - waveFrameTimestampNs < WAVE_FRAME_INTERVAL_NS) return
         val plane = image.planes[0]
@@ -219,6 +242,7 @@ class MotionDetector(
         waveFrame = grid
         waveFrameTimestampNs = timestampNs
         if (previous == null) return
+        waveStatsCompared++
         // Side to side for the person in front of the device is the frame's vertical when the
         // frame is a quarter turn from upright.
         val alongX = image.imageInfo.rotationDegrees % 180 == 0
@@ -226,6 +250,39 @@ class MotionDetector(
         val wave = waveDetector.addSample(timestampNs / 1_000_000, sample) ?: return
         config.eventBroadcaster.notifyEvent(Event("wave", "", wave))
     }
+
+    /**
+     * Every 10 s, logs what the wave check saw: the frame rate the analyzer actually gets, how
+     * many frames had a changed area inside the window, the largest area and swing, the most
+     * reversals at once and how often too much changed. At info level while something is playing
+     * (when a wave would act), otherwise at debug level. Called for every frame the analyzer gets.
+     */
+    private fun logWaveStats(timestampNs: Long) {
+        waveStatsFrames++
+        if (waveStatsStartNs == 0L) waveStatsStartNs = timestampNs
+        val elapsedNs = timestampNs - waveStatsStartNs
+        if (elapsedNs < WAVE_STATS_INTERVAL_NS) return
+        val seconds = elapsedNs / 1e9
+        val stats = waveDetector.takeStats()
+        val t = waveThresholds
+        val line = "Wave stats: %.1f fps received, %.1f compared, %d of %d in the %d-%d%% area window, ".format(
+            waveStatsFrames / seconds, waveStatsCompared / seconds, stats.inWindow, stats.samples,
+            (t.minArea * 100).toInt(), (t.maxArea * 100).toInt(),
+        ) + "peak area %d%%, largest swing %d%% (needs %d%%), most reversals %d (needs %d), %d over-area resets, exposure shift up to %d, sensitivity %s".format(
+            (stats.peakArea * 100).toInt(), (stats.largestSwing * 100).toInt(), (t.minSwing * 100).toInt(),
+            stats.maxReversals, t.minReversals, stats.overAreaResets, stats.peakShift, waveSensitivity,
+        )
+        if (somethingIsPlaying()) Timber.i(line) else Timber.d(line)
+        waveStatsStartNs = timestampNs
+        waveStatsFrames = 0
+        waveStatsCompared = 0
+    }
+
+    /** Whether a wave would have something to stop: a spoken reply or this device's music. */
+    private fun somethingIsPlaying(): Boolean =
+        VoicePlayerService.sInstance?.isPlaying == true ||
+            MusicPlayerService.sInstance?.playingNow == true ||
+            config.sendspinPlaying
 
     /** Forgets the wave in progress, from any thread: the camera's picture has changed. */
     private fun resetWave() {

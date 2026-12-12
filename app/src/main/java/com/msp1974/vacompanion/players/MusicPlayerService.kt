@@ -163,6 +163,7 @@ class MusicPlayerService : Service(), EventListener {
 
     val mediaPlayerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            playingNow = isPlaying
             val event = Event("musicPlayerPlayingStatus", oldValue = !isPlaying, newValue = isPlaying)
             config.eventBroadcaster.notifyEvent(event)
 
@@ -371,6 +372,11 @@ class MusicPlayerService : Service(), EventListener {
         }
     }
 
+    /** Whether music was playing at the player's last report, readable from any thread (the
+     *  "Wave stats" log uses it). [isPlaying] is the exact answer, on the main thread. */
+    @Volatile var playingNow = false
+        private set
+
     /** Whether music is playing now. Main thread only, like everything that touches ExoPlayer. */
     fun isPlaying(): Boolean = mediaPlayer?.isPlaying == true
 
@@ -418,6 +424,7 @@ class MusicPlayerService : Service(), EventListener {
             }
         }
         mediaPlayer = null
+        playingNow = false
     }
 
     fun setVolume(volume: Float) {

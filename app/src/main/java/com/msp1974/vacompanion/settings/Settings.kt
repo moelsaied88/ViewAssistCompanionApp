@@ -404,6 +404,16 @@ class APPConfig @Inject constructor(val context: Context) {
             if (old != value) eventBroadcaster.notifyEvent(Event("waveToStop", old, value))
         }
 
+    // How easily a wave counts: "low", "normal" or "high" (WaveThresholds). High for now, as the
+    // stricter settings didn't trigger on a Portal. Read by the camera's analysis on every frame.
+    var waveSensitivity: String
+        get() = this.sharedPrefs.getString("wave_sensitivity", "high") ?: "high"
+        set(value) {
+            val old = waveSensitivity
+            this.sharedPrefs.edit { putString("wave_sensitivity", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("waveSensitivity", old, value))
+        }
+
     var enableMotionDetection: Boolean by Delegates.observable(false) { property, oldValue, newValue ->
         onValueChangedListener(property, oldValue, newValue)
     }
