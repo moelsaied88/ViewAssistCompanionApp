@@ -809,9 +809,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
             override fun onStateChange(state: PipelineStage) {
                 Timber.d("Audio pipeline state: $state")
+                // Safe for a replaced pipeline too: only the one that turned it on can turn it off.
+                listeningIndicator.update(pipelineId, state == PipelineStage.LISTENING || state == PipelineStage.VOICE_STARTED)
                 if (superseded) return
                 audioPipelineLastStateChange = System.currentTimeMillis()
-                listeningIndicator.update(pipelineId, state == PipelineStage.LISTENING || state == PipelineStage.VOICE_STARTED)
                 // Past listening the kept audio is of no use any more.
                 if (state.ordinal > PipelineStage.VOICE_STARTED.ordinal) cancelDetectionBuffer()
                 // Refresh the diagnostics mode (detect/stream). Without a wake word engine there
