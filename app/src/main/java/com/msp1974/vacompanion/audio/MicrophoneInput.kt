@@ -228,13 +228,16 @@ class MicrophoneInput (
             level?.update(frame, sampleRateInHz)
             if (BuildConfig.TEST_BUILD) MicReport.level(frame, sampleRateInHz, combiner)
             if (applyEnhancement) {
-                // Too quiet to be speech: send silence, and leave WebRTC alone so its gain doesn't
-                // wind up on the noise.
+                // Every frame goes through WebRTC, even one the gate will silence: the echo
+                // canceller takes one reference frame per capture frame, and skipping capture
+                // frames while the reference timeline moves on would cost it its alignment.
+                val processed = webRtc?.process(frame) ?: frame
+                // Too quiet to be speech: send silence. Judged on the raw level, before gain.
                 if (!gate.isOpen(frame, config.micMinLevel)) return ShortArray(frame.size)
                 // WebRTC levels the signal to a fixed output level; the mic gain setting then
                 // raises or lowers that, unless the microphone is being turned right down.
                 val micGainDb = config.micGain.toFloat().coerceIn(-MIC_GAIN_LIMIT_DB, MIC_GAIN_LIMIT_DB)
-                return suppressor.applyTo(webRtc?.process(frame) ?: frame, micGainDb)
+                return suppressor.applyTo(processed, micGainDb)
             }
             return frame
         }
