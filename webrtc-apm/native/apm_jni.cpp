@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <algorithm>
+#include <limits>
 
 #include "api/audio/audio_processing.h"
 #include "api/audio/builtin_audio_processing_builder.h"
@@ -243,6 +244,29 @@ static jboolean nativeHasVoice(JNIEnv* /*env*/, jclass /*clazz*/,
 }
 
 // ---------------------------------------------------------------------------
+// Echo canceller statistics, for logging. Fills out[0..3] with the echo return
+// loss (dB), the echo return loss enhancement (ERLE, dB), the delay AEC3 has
+// estimated (ms) and the residual echo likelihood (0..1); a value AEC3 hasn't
+// reported (yet) is NaN. Returns false if the handle or array is unusable.
+// ---------------------------------------------------------------------------
+static jboolean nativeGetEchoStats(JNIEnv* env, jclass /*clazz*/,
+                                    jlong handle, jdoubleArray out) {
+    auto* ctx = reinterpret_cast<ApmContext*>(handle);
+    if (!ctx || !out || env->GetArrayLength(out) < 4) return JNI_FALSE;
+
+    const auto stats = ctx->apm->GetStatistics();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    jdouble values[4] = {
+        stats.echo_return_loss.has_value() ? *stats.echo_return_loss : nan,
+        stats.echo_return_loss_enhancement.has_value() ? *stats.echo_return_loss_enhancement : nan,
+        stats.delay_ms.has_value() ? static_cast<double>(*stats.delay_ms) : nan,
+        stats.residual_echo_likelihood.has_value() ? *stats.residual_echo_likelihood : nan,
+    };
+    env->SetDoubleArrayRegion(out, 0, 4, values);
+    return JNI_TRUE;
+}
+
+// ---------------------------------------------------------------------------
 // Reconfigure the APM at runtime without destroying / recreating.
 // ---------------------------------------------------------------------------
 static jint nativeReconfigure(JNIEnv* /*env*/, jclass /*clazz*/,
@@ -284,6 +308,7 @@ static const JNINativeMethod sMethods[] = {
     {"nativeSetStreamDelay",        "(JI)I",                        reinterpret_cast<void*>(nativeSetStreamDelay)},
     {"nativeHasVoice",              "(J)Z",                         reinterpret_cast<void*>(nativeHasVoice)},
     {"nativeReconfigure",           "(JZZIZZZZ)I",                  reinterpret_cast<void*>(nativeReconfigure)},
+    {"nativeGetEchoStats",          "(J[D)Z",                       reinterpret_cast<void*>(nativeGetEchoStats)},
 };
 
 extern "C" jint JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {

@@ -67,6 +67,14 @@ class NativeApm {
     static native boolean nativeHasVoice(long handle);
 
     /**
+     * Echo canceller statistics: fills {@code out[0..3]} with the echo return loss (dB), ERLE
+     * (dB), AEC3's estimated delay (ms) and the residual echo likelihood; NaN where not reported.
+     * Only in native libraries built from a revision of apm_jni.cpp that has it: an older
+     * library throws UnsatisfiedLinkError (see {@link WebRtcApm#getEchoStatistics}).
+     */
+    static native boolean nativeGetEchoStats(long handle, double[] out);
+
+    /**
      * Reconfigure the APM at runtime without destroying and recreating it.
      * Same parameter semantics as {@link #nativeCreate}.
      *

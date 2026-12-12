@@ -109,6 +109,26 @@ public class WebRtcApm implements AutoCloseable {
         );
     }
 
+    // ── Statistics ──────────────────────────────────────────────────────────
+
+    private volatile boolean echoStatsUnavailable = false;
+
+    /**
+     * AEC3's statistics: {echo return loss dB, ERLE dB, estimated delay ms, residual echo
+     * likelihood}, NaN where AEC3 hasn't reported a value. Null if the bundled native library
+     * predates this call (it needs a rebuild of libwebrtc_apms.so) or it failed.
+     */
+    public double[] getEchoStatistics() {
+        if (closed || handle == 0 || echoStatsUnavailable) return null;
+        double[] out = new double[4];
+        try {
+            return NativeApm.nativeGetEchoStats(handle, out) ? out : null;
+        } catch (UnsatisfiedLinkError e) {
+            echoStatsUnavailable = true;
+            return null;
+        }
+    }
+
     // ── Stream Processing ───────────────────────────────────────────────────
 
     /**
