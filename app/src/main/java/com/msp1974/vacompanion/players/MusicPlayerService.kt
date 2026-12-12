@@ -22,6 +22,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
+import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import com.msp1974.vacompanion.audio.AudioOutputRouter
 import com.msp1974.vacompanion.audio.LocalWakeDuck
@@ -84,6 +85,10 @@ class MusicPlayerService : Service(), EventListener {
 
         // "Retry once before giving up" on a non-redirect HTTP/IO error.
         private const val MAX_RETRIES = 1
+
+        // The most the echo reference is told a buffer is ahead of the speaker: the track's 400 ms
+        // plus room for the output latency.
+        private const val MAX_ECHO_AHEAD_US = 1_000_000L
 
         // Redirects are expected to be followed, not counted against MAX_RETRIES - but a
         // malformed/malicious redirect chain (e.g. one that cycles between distinct URLs) must
@@ -265,7 +270,7 @@ class MusicPlayerService : Service(), EventListener {
             context: Context,
             enableFloatOutput: Boolean,
             enableAudioTrackPlaybackParams: Boolean,
-        ): AudioSink = DefaultAudioSink.Builder(context)
+        ): AudioSink = EchoTimingSink(DefaultAudioSink.Builder(context)
             .setEnableFloatOutput(enableFloatOutput)
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
             .setAudioTrackBufferSizeProvider(
@@ -274,7 +279,27 @@ class MusicPlayerService : Service(), EventListener {
                     .build()
             )
             .setAudioProcessors(arrayOf(TeeAudioProcessor(EchoTap())))
-            .build()
+            .build())
+    }
+
+    // How far ahead of the speaker, in microseconds, the buffer the sink is taking is: what the
+    // tee copies to the echo reference is heard that much later. Null when it can't be told.
+    @Volatile
+    private var echoAheadUs: Long? = null
+
+    /**
+     * Notes, for each buffer the sink takes, how long before it is heard: its presentation time
+     * less the position playing now. The tee copies the buffer as the sink takes it, so this places
+     * the copy at the moment it is heard rather than when the player queued it, up to 400 ms
+     * earlier.
+     */
+    private inner class EchoTimingSink(sink: AudioSink) : ForwardingAudioSink(sink) {
+        override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+            val position = getCurrentPositionUs(false)
+            echoAheadUs = if (position == AudioSink.CURRENT_POSITION_NOT_SET) null
+                else (presentationTimeUs - position).coerceIn(0L, MAX_ECHO_AHEAD_US)
+            return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+        }
     }
 
     /**
@@ -303,7 +328,7 @@ class MusicPlayerService : Service(), EventListener {
 
         override fun handleBuffer(buffer: ByteBuffer) {
             val format = encoding ?: return
-            echo.push(buffer, sampleRate, channels, format, currentOutputVolume)
+            echo.push(buffer, sampleRate, channels, format, currentOutputVolume, echoAheadUs?.let { it * 1000 })
         }
     }
 

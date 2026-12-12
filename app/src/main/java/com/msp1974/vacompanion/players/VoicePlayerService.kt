@@ -13,6 +13,7 @@ import android.os.SystemClock
 import androidx.media3.common.util.UnstableApi
 import com.msp1974.vacompanion.audio.AudioOutputRouter
 import com.msp1974.vacompanion.audio.EchoReference
+import com.msp1974.vacompanion.audio.PlaybackLead
 import com.msp1974.vacompanion.device.DeviceManager
 import com.msp1974.vacompanion.utils.Event
 import com.msp1974.vacompanion.utils.EventListener
@@ -44,6 +45,8 @@ class VoicePlayerService : Service(), EventListener {
     // The reply's format and volume, so what is played can be copied to the microphone's echo
     // canceller.
     private val echo = EchoReference.shared.source("voice")
+    // When what is written will be heard, so the echo reference is placed at that moment.
+    private val playbackLead = PlaybackLead()
     private var rate = DEFAULT_RATE
     private var channels = DEFAULT_CHANNELS
     private var width = DEFAULT_WIDTH
@@ -145,7 +148,8 @@ class VoicePlayerService : Service(), EventListener {
             // which time the start of it may already have been played. 8-bit replies are not
             // copied.
             if (width == 2) {
-                echo.push(ByteBuffer.wrap(buffer), rate, channels, EchoReference.Encoding.PCM_16, volume)
+                val ahead = mediaPlayer?.let { playbackLead.aheadNanos(it, framesWritten, rate) }
+                echo.push(ByteBuffer.wrap(buffer), rate, channels, EchoReference.Encoding.PCM_16, volume, ahead)
             }
             val writeResult = mediaPlayer?.write(buffer, 0, buffer.size) ?: 0
             if (writeResult < 0) {

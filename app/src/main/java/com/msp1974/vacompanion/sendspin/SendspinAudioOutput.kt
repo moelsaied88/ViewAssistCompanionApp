@@ -8,6 +8,7 @@ import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.os.SystemClock
 import com.msp1974.vacompanion.audio.EchoReference
+import com.msp1974.vacompanion.audio.PlaybackLead
 import timber.log.Timber
 import java.nio.ByteBuffer
 
@@ -46,6 +47,9 @@ class SendspinAudioOutput {
 
     // What is written to the track, at the track's volume, for the microphone's echo canceller.
     private val echo = EchoReference.shared.source("sendspin")
+    // Frames written since the track started or was last flushed, and when they will be heard.
+    private var framesWritten = 0L
+    private val playbackLead = PlaybackLead()
 
     /** (Re)starts output for a new stream. Reuses the track if the format is unchanged. */
     fun start(sampleRate: Int, channels: Int, bitDepth: Int): Boolean = synchronized(lock) {
@@ -165,7 +169,9 @@ class SendspinAudioOutput {
             } else {
                 val segment = buffer.duplicate()
                 segment.limit(segmentStart + written).position(segmentStart)
-                echo.push(segment, sampleRate, channels, EchoReference.Encoding.PCM_16, gain)
+                val ahead = playbackLead.aheadNanos(t, framesWritten, sampleRate)
+                echo.push(segment, sampleRate, channels, EchoReference.Encoding.PCM_16, gain, ahead)
+                framesWritten += written / bytesPerFrame.coerceAtLeast(1)
             }
         }
 
@@ -240,6 +246,8 @@ class SendspinAudioOutput {
     private fun resetProgress() {
         lastPresented = 0
         headFrames = 0
+        framesWritten = 0
+        playbackLead.reset()
         lastHead = 0
     }
 

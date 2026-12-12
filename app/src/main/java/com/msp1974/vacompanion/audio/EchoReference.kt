@@ -35,6 +35,10 @@ class EchoReference internal constructor(private val nanoClock: () -> Long) {
     // longer a linear copy of what was played, which hurts the echo canceller.
     private var clipped = 0L
 
+    // Times a playing source's frames were moved to where its player said they would be heard,
+    // since the last stats line.
+    private var rescheduled = 0
+
     /** The source called [name], created on first use. Players keep the same name across tracks. */
     fun source(name: String): Source = synchronized(this) {
         sources.firstOrNull { it.name == name } ?: Source(name).also { sources.add(it) }
@@ -65,8 +69,21 @@ class EchoReference internal constructor(private val nanoClock: () -> Long) {
          * Adds the interleaved PCM between [pcm]'s position and limit, about to be played at
          * [gain] (the player's software volume, 0..1). Call it just before the audio goes into the
          * AudioTrack. [pcm]'s position is left as it is.
+         *
+         * [aheadNanos], when the player knows it, is how long from now until the first of these
+         * samples is heard (from the AudioTrack's timestamp and what is queued ahead of them).
+         * The frames are then placed at that moment on the timeline, rather than just after the
+         * source's previous ones: each player queues audio at its own distance ahead of the
+         * speaker, so without it the delay to the echo differs between players.
          */
-        fun push(pcm: ByteBuffer, sampleRate: Int, channels: Int, encoding: Encoding, gain: Float = 1f) {
+        fun push(
+            pcm: ByteBuffer,
+            sampleRate: Int,
+            channels: Int,
+            encoding: Encoding,
+            gain: Float = 1f,
+            aheadNanos: Long? = null,
+        ) {
             if (sampleRate <= 0 || channels <= 0) return
             // A read-only duplicate is big-endian whatever the original was: PCM is little-endian.
             val buf = pcm.duplicate().order(ByteOrder.LITTLE_ENDIAN)
@@ -85,6 +102,7 @@ class EchoReference internal constructor(private val nanoClock: () -> Long) {
                     fill = 0.0
                     acc = 0.0
                 }
+                if (aheadNanos != null) schedule(aheadNanos)
                 var pos = buf.position()
                 repeat(frames) {
                     var sum = 0.0
@@ -94,6 +112,27 @@ class EchoReference internal constructor(private val nanoClock: () -> Long) {
                     }
                     resample(sum * scale)
                 }
+            }
+        }
+
+        /**
+         * Moves the frame being built to the slot in which the player says it will be heard, if
+         * that is more than [SCHEDULE_TOLERANCE_FRAMES] from where it would otherwise go. Small
+         * differences are left alone so the timeline stays continuous.
+         */
+        private fun schedule(aheadNanos: Long) {
+            val ahead = aheadNanos.coerceIn(0L, MAX_LEAD_FRAMES * FRAME_NANOS)
+            // The frame being built already holds [frameFill] samples from earlier pushes.
+            val startNanos = nanoClock() + ahead - frameFill * FRAME_NANOS / FRAME_SAMPLES
+            val target = Math.floorDiv(startNanos, FRAME_NANOS)
+            if (nextSlot == NO_SLOT || Math.abs(nextSlot - target) > SCHEDULE_TOLERANCE_FRAMES) {
+                val now = currentSlot()
+                if (nextSlot == NO_SLOT || now - nextSlot > IDLE_FRAMES) {
+                    Timber.d("EchoRef: $name started ($inRate Hz x$inChannels, heard in ${ahead / 1_000_000} ms)")
+                } else if (nextSlot >= now) {
+                    rescheduled++
+                }
+                nextSlot = target
             }
         }
 
@@ -186,12 +225,29 @@ class EchoReference internal constructor(private val nanoClock: () -> Long) {
          * first ([frames] x [FRAME_SAMPLES] samples). Returns how many had audio in them.
          */
         fun read(out: ShortArray, frames: Int): Int = synchronized(this@EchoReference) {
-            val now = currentSlot()
             // The capture frames just read cover the last [frames] slots. Keep one slot per frame;
             // jump to the clock only if that drifts too far behind, or at all ahead (a reference
             // newer than the capture would come after its echo).
-            val first = now - frames + 1
-            if (nextSlot == NO_SLOT || nextSlot > first || nextSlot < first - MAX_READER_LAG_FRAMES) {
+            readFrom(out, frames, currentSlot(), aheadAllowed = 0)
+        }
+
+        /**
+         * Like [read], for capture frames whose last sample was recorded at [captureEndNanos]
+         * (on the [System.nanoTime] clock, as AudioRecord's timestamp gives it), and reading
+         * [leadFrames] slots further on than that. The lead lets a later stage find the delay to
+         * the echo even when it is a little shorter than the timestamps say.
+         */
+        fun read(out: ShortArray, frames: Int, captureEndNanos: Long, leadFrames: Int): Int =
+            synchronized(this@EchoReference) {
+                // The slot the middle of the last capture frame falls in.
+                val last = Math.floorDiv(captureEndNanos - FRAME_NANOS / 2, FRAME_NANOS) + leadFrames
+                readFrom(out, frames, last, aheadAllowed = CAPTURE_JITTER_FRAMES)
+            }
+
+        private fun readFrom(out: ShortArray, frames: Int, last: Long, aheadAllowed: Int): Int {
+            val now = currentSlot()
+            val first = last - frames + 1
+            if (nextSlot == NO_SLOT || nextSlot > first + aheadAllowed || nextSlot < first - MAX_READER_LAG_FRAMES) {
                 if (nextSlot != NO_SLOT) resyncs++
                 nextSlot = first
             }
@@ -224,17 +280,19 @@ class EchoReference internal constructor(private val nanoClock: () -> Long) {
                     Timber.i(
                         "EchoRef: AEC fed $fed reference frames in ${(now - windowStart) / 100} s, " +
                             "$withAudio with audio, ${fed - withAudio} silence, $resyncs resyncs, " +
-                            "$clipped samples clipped (sources: ${heard.joinToString()})"
+                            "$clipped samples clipped, $rescheduled sources rescheduled " +
+                            "(sources: ${heard.joinToString()})"
                     )
                 }
                 windowStart = now
                 clipped = 0
+                rescheduled = 0
                 fed = 0
                 withAudio = 0
                 resyncs = 0
                 heard.clear()
             }
-            audible
+            return audible
         }
     }
 
@@ -255,6 +313,12 @@ class EchoReference internal constructor(private val nanoClock: () -> Long) {
 
         /** A reader further behind the clock than this (200 ms) jumps forward. */
         internal const val MAX_READER_LAG_FRAMES = 20
+
+        /** How far (50 ms) a source's frames may drift from where its player says they are heard. */
+        internal const val SCHEDULE_TOLERANCE_FRAMES = 5
+
+        /** How far (20 ms) ahead of a timestamped capture a reader may be before it resyncs. */
+        internal const val CAPTURE_JITTER_FRAMES = 2
 
         /** A source idle this long (1 s) logs that it started again. */
         private const val IDLE_FRAMES = 100
