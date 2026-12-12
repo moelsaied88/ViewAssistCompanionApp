@@ -29,6 +29,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -94,7 +95,19 @@ abstract class SatelliteAudioPipeline(
 
     companion object {
         val CONTINUATION_STOP_WORDS = listOf("never mind")
+
+        /**
+         * Whether a pipeline in [stage] has a reply on its way or playing, so Home Assistant is
+         * waiting for "played" before it counts the reply as over.
+         */
+        internal fun isReplyPending(stage: PipelineStage): Boolean =
+            stage == PipelineStage.AWAITING_TTS ||
+                stage == PipelineStage.STARTING_TTS ||
+                stage == PipelineStage.STREAMING_TTS
     }
+
+    // Set once "played" has gone to Home Assistant, so it is never sent twice.
+    private val playedSent = AtomicBoolean(false)
 
     private val json = Json { ignoreUnknownKeys = true }
     private var pipelineRunning = CompletableDeferred<PipelineEndReason>()
@@ -244,6 +257,14 @@ abstract class SatelliteAudioPipeline(
 
     fun stop(endReason: PipelineEndReason = PipelineEndReason.FORCE_STOPPED) {
         if (pipelineStage != PipelineStage.ENDED) sendMessage(buildAudioStopMessage())
+        // Stopped during the reply (wave, stop word, barge-in): stop the audio and tell Home
+        // Assistant it was played, or it keeps the satellite "responding" until its TTS timeout.
+        if (isReplyPending(pipelineStage)) {
+            runCatching { mediaManager.voicePlayer.forceStop() }
+                .onFailure { Timber.w(it, "Error stopping the reply audio") }
+            sendPlayedOnce()
+            pipelineStage = PipelineStage.COMPLETED_TTS
+        }
         shouldContinueConversation = false
         pipelineRunning.complete(endReason)
     }
@@ -414,7 +435,7 @@ abstract class SatelliteAudioPipeline(
                 Timber.d("Audio stop timed out")
             } finally {
                 withContext(NonCancellable) {
-                    sendMessage(buildPlayedMessage())
+                    sendPlayedOnce()
                     pipelineStage = PipelineStage.COMPLETED_TTS
                     handlePipelineEnded()
                 }
@@ -513,6 +534,10 @@ abstract class SatelliteAudioPipeline(
             ByteArray(0),
         )
         return packet
+    }
+
+    private fun sendPlayedOnce() {
+        if (playedSent.compareAndSet(false, true)) sendMessage(buildPlayedMessage())
     }
 
     internal fun buildPlayedMessage(): WyomingPacket {
