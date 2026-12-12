@@ -9,6 +9,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.media3.common.util.UnstableApi
 import com.msp1974.vacompanion.audio.AudioOutputRouter
 import com.msp1974.vacompanion.audio.EchoReference
@@ -31,6 +32,8 @@ class VoicePlayerService : Service(), EventListener {
     private val config get() = deviceManager.config
 
     private lateinit var audioManager: AudioManager
+    // Volatile: stop() waits on it from a background thread while the service may replace it.
+    @Volatile
     private var mediaPlayer: AudioTrack? = null
     private var focusRequest: AudioFocusRequest? = null
     var hasAudioFocus = false
@@ -46,12 +49,19 @@ class VoicePlayerService : Service(), EventListener {
     private var width = DEFAULT_WIDTH
     @Volatile
     private var volume = 1f
+    // Frames handed to the current track, to know when all of them have been played.
+    @Volatile
+    private var framesWritten = 0L
 
     companion object {
         var sInstance: VoicePlayerService? = null
         const val DEFAULT_RATE = 22050
         const val DEFAULT_CHANNELS = 1
         const val DEFAULT_WIDTH = 2
+        // How long past the expected end of the reply to wait for it to finish playing, and the
+        // most the wait may take in all.
+        private const val DRAIN_MARGIN_MS = 250L
+        private const val MAX_DRAIN_MS = 2000L
     }
 
     val audioAttributes: AudioAttributes = AudioAttributes.Builder()
@@ -114,6 +124,7 @@ class VoicePlayerService : Service(), EventListener {
         this.channels = channels
         this.width = width
         volume = 1f
+        framesWritten = 0L
 
         try {
             mediaPlayer?.play()
@@ -139,6 +150,8 @@ class VoicePlayerService : Service(), EventListener {
             val writeResult = mediaPlayer?.write(buffer, 0, buffer.size) ?: 0
             if (writeResult < 0) {
                 Timber.w("AudioTrack write failed with code $writeResult")
+            } else {
+                framesWritten += writeResult / (width * channels).coerceAtLeast(1)
             }
         } catch (e: Exception) {
             Timber.e("Error writing voice audio: $e")
@@ -154,6 +167,7 @@ class VoicePlayerService : Service(), EventListener {
                     track.flush()
                     echo.flush()
                 } else {
+                    awaitPlayed(track)
                     track.stop()
                 }
             } catch (e: Exception) {
@@ -161,15 +175,36 @@ class VoicePlayerService : Service(), EventListener {
             }
             // Always release, even if pause/flush/stop threw - otherwise the track (and its
             // buffer memory) is orphaned.
-            releaseTrack()
+            releaseTrack(track)
             abandonAudioFocus()
         }
     }
 
-    private fun releaseTrack() {
+    /**
+     * Waits, for a bounded time, until everything written to [track] has been played. Releasing
+     * the track straight after stop() drops what is still in its buffer - the last moments of
+     * the reply - and Home Assistant is told the reply was played (and a follow-up question
+     * starts listening) before it really has been. Done before stop(), because the play head
+     * reads 0 once a track is stopped. Called off the main thread, after the last write.
+     */
+    private fun awaitPlayed(track: AudioTrack) {
+        if (track.playState != AudioTrack.PLAYSTATE_PLAYING) return
+        val written = framesWritten
+        fun played() = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        val remainingMs = (written - played()).coerceAtLeast(0) * 1000 / rate.coerceAtLeast(1)
+        val deadline = SystemClock.uptimeMillis() + (remainingMs + DRAIN_MARGIN_MS).coerceAtMost(MAX_DRAIN_MS)
+        // Ends early if the track is stopped or replaced meanwhile (stop word, a new reply).
+        while (mediaPlayer === track && played() < written && SystemClock.uptimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+    }
+
+    // Releases [track], by default the current one. A track that is no longer current (another
+    // stop already released it) is left alone so the current one is not released by mistake.
+    private fun releaseTrack(track: AudioTrack? = mediaPlayer) {
+        if (track == null || track !== mediaPlayer) return
         isReady = false
         isPlaying = false
-        val track = mediaPlayer ?: return
         mediaPlayer = null
         try {
             track.release()

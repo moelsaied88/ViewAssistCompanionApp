@@ -109,6 +109,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     private var audioPipeline: SatelliteAudioPipeline? = null
     private var audioPipelineLastStateChange = System.currentTimeMillis()
 
+    // Tells the screen when this device is listening to the user - after the wake word, and for
+    // a follow-up question without it - so it can show the listening glow.
+    private val listeningIndicator = ListeningIndicator { listening ->
+        config.eventBroadcaster.notifyEvent(Event(EVENT_ASSIST_LISTENING, !listening, listening))
+    }
+
     // Consecutive automatic restarts attempted after the wake word engine failed on its own
     // (see onEngineFailure below). Reset once the engine reports RUNNING again, so a transient
     // fault gets a fresh budget next time rather than exhausting it permanently.
@@ -383,6 +389,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         audioDeviceHandler.removeCallbacks(audioDevicesChanged)
 
         stopAudioPipeline()
+        listeningIndicator.clear()
 
         mediaManager.stopAll()
 
@@ -732,6 +739,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             override fun onStateChange(state: PipelineStage) {
                 Timber.d("Audio pipeline state: $state")
                 audioPipelineLastStateChange = System.currentTimeMillis()
+                listeningIndicator.update(pipelineId, state == PipelineStage.LISTENING || state == PipelineStage.VOICE_STARTED)
                 // Past listening the kept audio is of no use any more.
                 if (state.ordinal > PipelineStage.VOICE_STARTED.ordinal) cancelDetectionBuffer()
                 // Refresh the diagnostics mode (detect/stream). Without a wake word engine there
@@ -1173,6 +1181,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
     companion object {
         fun isoNow(): String = DateTimeFormatter.ISO_INSTANT.format(Instant.now())
+
+        // Sent with true when this device starts listening to the user and false when it stops.
+        const val EVENT_ASSIST_LISTENING = "assistListening"
 
         private const val AUDIO_DEVICE_DEBOUNCE_MS = 1000L
 

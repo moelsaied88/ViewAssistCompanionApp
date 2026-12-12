@@ -26,6 +26,7 @@ import com.msp1974.vacompanion.data.AvailableWakeSounds
 import com.msp1974.vacompanion.utils.Permissions
 import com.msp1974.vacompanion.satellite.AudioRouteOption
 import com.msp1974.vacompanion.satellite.SatelliteCustomFilesHandler
+import com.msp1974.vacompanion.satellite.Satellite
 import com.msp1974.vacompanion.wakeword.AvailableWakeWords
 import com.msp1974.vacompanion.utils.CustomFileDownloader
 import com.msp1974.vacompanion.utils.WakeWordType
@@ -171,7 +172,11 @@ data class State(
     var showRtspStreamingIndicator: Boolean = true,
     var audioOutputId: Int = -1,
     var sendspinOverlayEnabled: Boolean = true,
-    var sendspinNowPlaying: SendspinNowPlaying = SendspinNowPlaying()
+    var sendspinNowPlaying: SendspinNowPlaying = SendspinNowPlaying(),
+    // True while the device listens to the user (after the wake word or for a follow-up), and
+    // whether to show the listening glow then.
+    var assistListening: Boolean = false,
+    var listeningGlowEnabled: Boolean = true,
     )
 
 @HiltViewModel
@@ -263,6 +268,7 @@ class VAViewModel @Inject constructor(
                 showRtspStreamingIndicator = config.showRtspStreamingIndicator,
                 audioOutputId = config.audioOutputId,
                 sendspinOverlayEnabled = config.sendspinOverlayEnabled,
+                listeningGlowEnabled = config.listeningGlow,
                 // TODO: Move this into a dedicated configuration observer pattern to handle live updates.
                 diagnosticInfo = currentState.diagnosticInfo.copy(
                     show = config.diagnosticsEnabled,
@@ -336,6 +342,18 @@ class VAViewModel @Inject constructor(
                 // SharedPreferences-backed, so the event carries no typed newValue - read it back.
                 _vacaState.update { currentState ->
                     currentState.copy(sendspinOverlayEnabled = config.sendspinOverlayEnabled)
+                }
+            }
+            "listening_glow" -> {
+                // SharedPreferences-backed, so the event carries no typed newValue - read it back.
+                _vacaState.update { currentState ->
+                    currentState.copy(listeningGlowEnabled = config.listeningGlow)
+                }
+            }
+            Satellite.EVENT_ASSIST_LISTENING -> {
+                val listening = event.newValue as? Boolean ?: false
+                _vacaState.update { currentState ->
+                    currentState.copy(assistListening = listening)
                 }
             }
             "sendspinNowPlaying" -> {

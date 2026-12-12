@@ -34,6 +34,7 @@ import com.msp1974.vacompanion.settings.PageLoadingStage
 import com.msp1974.vacompanion.ui.VAViewModel
 import com.msp1974.vacompanion.ui.components.DiagnosticBar
 import com.msp1974.vacompanion.ui.components.IconStatusBlock
+import com.msp1974.vacompanion.ui.components.ListeningGlow
 import com.msp1974.vacompanion.ui.components.NowPlayingOverlay
 import com.msp1974.vacompanion.ui.components.QuickActionsSheet
 import com.msp1974.vacompanion.ui.components.VADialog
@@ -96,6 +97,12 @@ fun WebViewScreen (webView: CustomWebView, vaViewModel: VAViewModel = viewModel(
 
         Box(modifier = modifier) {
             WebView(webView)
+        }
+
+        // Edge glow while the device listens to the user, so a follow-up question (listened for
+        // without the wake word) is as easy to see as the first one. Faint in dark mode.
+        if (vaUiState.listeningGlowEnabled) {
+            ListeningGlow(visible = vaUiState.assistListening, dim = vaUiState.darkMode)
         }
 
         //TODO: Re-enable when have method for detecting full page render finished

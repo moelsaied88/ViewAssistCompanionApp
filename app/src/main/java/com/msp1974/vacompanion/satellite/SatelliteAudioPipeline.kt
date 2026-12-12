@@ -104,6 +104,8 @@ abstract class SatelliteAudioPipeline(
     private var lastRequestTranscript = ""
     private var result: PipelineEndReason = PipelineEndReason.NONE
     private var shouldContinueConversation = config.continueConversation
+    // Logs how long the spoken reply took to start, and how its audio arrived.
+    private val replyTiming = ReplyTiming()
     var stageStartTime: Long = System.currentTimeMillis()
     var pipelineStartMode: PipelineStartMode = PipelineStartMode.WAKE_WORD_DETECTED
     var pipelineStage = PipelineStage.INIT
@@ -247,12 +249,26 @@ abstract class SatelliteAudioPipeline(
             WyomingEvent.TRANSCRIPT -> handleTranscript(packet)
             WyomingEvent.HANDLED -> handleHandled(packet)
             WyomingEvent.SYNTHESIZE -> handleSynthesize(packet)
-            WyomingEvent.AUDIO_START, WyomingEvent.AUDIO_CHUNK, WyomingEvent.AUDIO_STOP -> queueAudioMessage(
-                packet
-            )
+            WyomingEvent.AUDIO_START, WyomingEvent.AUDIO_CHUNK, WyomingEvent.AUDIO_STOP -> {
+                // Timed as it arrives, before the queue, so the queue's own wait is counted too.
+                timeReplyAudio(packet)
+                queueAudioMessage(packet)
+            }
 
             WyomingEvent.PIPELINE_ENDED -> handlePipelineEnded()
             WyomingEvent.ERROR -> handlePipelineError(packet)
+        }
+    }
+
+    private fun timeReplyAudio(packet: WyomingPacket) {
+        when (packet.type) {
+            WyomingEvent.AUDIO_START -> replyTiming.onAudioStart(
+                packet.getProp("rate").toIntOrNull() ?: 0,
+                packet.getProp("width").toIntOrNull() ?: 0,
+                packet.getProp("channels").toIntOrNull() ?: 0,
+            )
+            WyomingEvent.AUDIO_CHUNK -> replyTiming.onChunkReceived(packet.payload.size)
+            WyomingEvent.AUDIO_STOP -> replyTiming.onAudioStop()?.let { Timber.i(it) }
         }
     }
 
@@ -295,6 +311,7 @@ abstract class SatelliteAudioPipeline(
     }
 
     internal fun handleVoiceStopped() {
+        replyTiming.onSpeechEnded()
         pipelineStage = PipelineStage.VOICE_STOPPED
     }
 
@@ -339,14 +356,15 @@ abstract class SatelliteAudioPipeline(
         val channels = msg.getProp("channels").toInt()
         try {
             withTimeout(1.seconds) {
+                // Polled often: every wait here delays the start of the reply.
                 while (!mediaManager.voicePlayer.isRunning()) {
-                    delay(50.milliseconds)
+                    delay(10.milliseconds)
                 }
             }
             withTimeout(1.seconds) {
                 mediaManager.voicePlayer.play(rate,width,channels)
                 while (!mediaManager.voicePlayer.isReady()) {
-                    delay(50.milliseconds)
+                    delay(10.milliseconds)
                 }
             }
         } catch (_: Exception) {
@@ -360,7 +378,10 @@ abstract class SatelliteAudioPipeline(
 
         if (mediaManager.voicePlayer.isReady() && pipelineStage == PipelineStage.STREAMING_TTS) {
             try {
+                // Timed as the audio is handed over; logged after, so the log does not delay it.
+                val firstAudio = replyTiming.onAudioWritten()
                 mediaManager.voicePlayer.writeData(event.payload)
+                firstAudio?.let { Timber.i(it) }
             } catch (_: Exception) {
                 Timber.e("Error writing audio data")
             }

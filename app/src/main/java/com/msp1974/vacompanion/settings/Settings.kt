@@ -269,6 +269,13 @@ class APPConfig @Inject constructor(val context: Context) {
             if (old != value) eventBroadcaster.notifyEvent(Event("sendWakeWordAudio", old, value))
         }
 
+    // Light up the edges of the screen while the device listens to the user, so a follow-up
+    // question (listened for without the wake word) is easy to see. On by default. Stored on the
+    // device; the change shows at once (the shared preference change is broadcast by its key).
+    var listeningGlow: Boolean
+        get() = this.sharedPrefs.getBoolean("listening_glow", true)
+        set(value) = this.sharedPrefs.edit { putBoolean("listening_glow", value) }
+
     var micGain: Int by Delegates.observable(DEFAULT_MIC_GAIN) { property, oldValue, newValue ->
         onValueChangedListener(property, oldValue, newValue)
     }
