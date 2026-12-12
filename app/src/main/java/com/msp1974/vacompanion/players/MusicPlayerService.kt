@@ -296,8 +296,11 @@ class MusicPlayerService : Service(), EventListener {
     private inner class EchoTimingSink(sink: AudioSink) : ForwardingAudioSink(sink) {
         override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
             val position = getCurrentPositionUs(false)
-            echoAheadUs = if (position == AudioSink.CURRENT_POSITION_NOT_SET) null
-                else (presentationTimeUs - position).coerceIn(0L, MAX_ECHO_AHEAD_US)
+            echoAheadUs = if (position == AudioSink.CURRENT_POSITION_NOT_SET) {
+                null
+            } else {
+                (presentationTimeUs - position).coerceIn(0L, MAX_ECHO_AHEAD_US)
+            }
             return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
         }
     }
