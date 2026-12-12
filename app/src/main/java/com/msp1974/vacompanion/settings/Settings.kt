@@ -240,6 +240,17 @@ class APPConfig @Inject constructor(val context: Context) {
             if (old != micMinLevel) eventBroadcaster.notifyEvent(Event("micMinLevel", old, micMinLevel))
         }
 
+    // Follow-up window: after a reply has played, keep listening this many seconds for a follow-up
+    // without the wake word; 0 is off. Stored on the device, so it survives a restart; HA can also
+    // push it (follow_up_seconds).
+    var followUpSeconds: Int
+        get() = this.sharedPrefs.getInt("follow_up_seconds", DEFAULT_FOLLOW_UP_SECONDS).coerceIn(0, MAX_FOLLOW_UP_SECONDS)
+        set(value) {
+            val old = followUpSeconds
+            this.sharedPrefs.edit { putInt("follow_up_seconds", value.coerceIn(0, MAX_FOLLOW_UP_SECONDS)) }
+            if (old != followUpSeconds) eventBroadcaster.notifyEvent(Event("followUpSeconds", old, followUpSeconds))
+        }
+
     // Turn the microphone right down while the wake sound plays, so a spoken one isn't heard as speech.
     // Stored on the device, so it survives a restart; HA can also push it.
     var suppressWakeSound: Boolean
@@ -801,6 +812,8 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["screen_saver_disable_on_touch"]?.jsonPrimitive?.booleanOrNull?.let { screenSaverDisableOnTouch = it }
         settings["screen_orientation_mode"]?.jsonPrimitive?.contentOrNull?.let { screenOrientationMode = it }
         settings["continue_conversation"]?.jsonPrimitive?.booleanOrNull?.let { continueConversation = it }
+        // A number entity may send it as 5.0.
+        settings["follow_up_seconds"]?.jsonPrimitive?.doubleOrNull?.let { followUpSeconds = kotlin.math.round(it).toInt() }
         settings["suppress_wake_sound"]?.jsonPrimitive?.booleanOrNull?.let { suppressWakeSound = it }
         settings["barge_in"]?.jsonPrimitive?.booleanOrNull?.let { bargeIn = it }
         settings["barge_in_margin"]?.jsonPrimitive?.floatOrNull?.let { bargeInMargin = it.round(2) }
@@ -905,6 +918,8 @@ class APPConfig @Inject constructor(val context: Context) {
         const val MIN_LOOK_TO_TALK_THRESHOLD = 0.3f
         const val DEFAULT_REPLY_VOLUME_RANGE = 25
         const val MAX_REPLY_VOLUME_RANGE = 50
+        const val DEFAULT_FOLLOW_UP_SECONDS = 5
+        const val MAX_FOLLOW_UP_SECONDS = 30
         const val DEFAULT_NOTIFICATION_VOLUME = 10
         const val DEFAULT_MUSIC_VOLUME = 10
         const val DEFAULT_ALARM_VOLUME = 10

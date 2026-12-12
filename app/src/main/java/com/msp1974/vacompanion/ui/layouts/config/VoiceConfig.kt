@@ -2,6 +2,7 @@ package com.msp1974.vacompanion.ui.layouts.config
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import com.msp1974.vacompanion.settings.APPConfig
 import com.msp1974.vacompanion.ui.VAViewModel
 
 private const val WAKE = "Wake word"
@@ -36,6 +37,11 @@ fun voiceConfig(vm: VAViewModel): ConfigSection {
             ConfigItem.Toggle(WAKE, "Continue conversation",
                 "Keep listening after a reply always.  When off the assistant will keep listening for a response to a question only", Icons.Default.Forum,
                 key = "continue_conversation", get = { c.continueConversation }, set = { c.continueConversation = it }),
+            ConfigItem.IntValue(WAKE, "Follow-up window",
+                "After a reply, keep listening this many seconds for a follow-up without the wake word. Nothing is sent unless you start speaking. 0 turns it off",
+                Icons.Default.Timer, key = "follow_up_seconds",
+                min = 0, max = APPConfig.MAX_FOLLOW_UP_SECONDS, unit = " s",
+                get = { c.followUpSeconds }, set = { c.followUpSeconds = it }),
         )
     )
 }

@@ -456,7 +456,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 "wave to stop=${config.waveToStop} (${config.waveSensitivity}), " +
                 "look to talk=${config.lookToTalk} (threshold ${"%.2f".format(config.lookToTalkThreshold)}), " +
                 "wake on approach=${config.wakeOnApproach}, " +
-                "reply volume by distance=${config.replyVolumeByDistance} (range ${config.replyVolumeRange}%)"
+                "reply volume by distance=${config.replyVolumeByDistance} (range ${config.replyVolumeRange}%), " +
+                "follow-up window=${config.followUpSeconds}s"
         )
         Timber.d("Starting Wake Word Detection")
         sendDiagnostics(0f, 0f)
@@ -555,9 +556,25 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     // Audio kept from the moment a wake word was heard until this device knows whether it answers.
     @Volatile private var detectionBuffer: DetectionBuffer? = null
 
+    // The follow-up window's audio once it is feeding a follow-up request's pipeline (see
+    // openFollowUpWindow). Dropped like the wake word's kept audio.
+    @Volatile private var followUpFeed: FollowUpWindow? = null
+
+    // The follow-up window while it listens for speech, and how many follow-ups (requests without
+    // the wake word) have been made since the wake word was last heard.
+    @Volatile private var followUpWindowJob: FollowUpWindowJob? = null
+    @Volatile private var followUpsInChain = 0
+
+    private class FollowUpWindowJob(val job: Job) {
+        // Something else took over (a wake word, an announcement): it sees to the ducking.
+        @Volatile var replaced = false
+    }
+
     private fun cancelDetectionBuffer() {
         detectionBuffer?.cancel()
         detectionBuffer = null
+        followUpFeed?.cancel()
+        followUpFeed = null
     }
 
     /** True while a pipeline is genuinely in progress: started, and neither ended nor stuck. */
@@ -788,6 +805,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
 
     fun muteMicrophone(muted: Boolean) {
+        if (muted) closeFollowUpWindow()
         runCatching {
             wakeWordHandler?.engine?.setMuted(muted)
             preRoll.setMuted(muted)
@@ -813,12 +831,19 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         eventId: Long = System.currentTimeMillis(),
         // Audio kept since the wake word was heard; the pipeline streams it, then live audio.
         buffer: DetectionBuffer? = null,
+        // A follow-up request: the follow-up window that heard it, whose audio it streams.
+        followUp: FollowUpWindow? = null,
     ) {
+        // Anything else that starts (a wake word, an announcement) closes the follow-up window.
+        if (followUp == null) closeFollowUpWindow(replaced = true)
+        if (startStage == PipelineStartMode.WAKE_WORD_DETECTED) followUpsInChain = 0
         if (audioPipeline != null) {
             audioPipeline?.stop()
             audioPipeline = null
         }
-        audioPipeline = object: SatelliteAudioPipeline(context, scope, config, eventId, mediaManager, buffer?.frames ?: microphone.audio, buffer?.preRollMs ?: 0) {
+        followUp?.let { followUpFeed = it }
+        val audio = buffer?.frames ?: followUp?.frames ?: microphone.audio
+        audioPipeline = object: SatelliteAudioPipeline(context, scope, config, eventId, mediaManager, audio, buffer?.preRollMs ?: 0) {
             override fun sendMessage(packet: WyomingPacket) {
                 sendSatelliteMessage(clientId, packet.type, packet.data, packet.payload)
             }
@@ -866,11 +891,18 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 Timber.i("Pipeline ended.  Restarting: $continueConversation")
                 if (superseded) return
                 cancelDetectionBuffer()
+                // No request from Home Assistant to keep listening: the follow-up window may still
+                // listen a few seconds for a follow-up without the wake word.
+                val followUpSeconds = config.followUpSeconds
+                val openFollowUp = reason == PipelineEndReason.END_OF_PIPELINE && !continueConversation &&
+                    !bargingIn && !config.isMuted &&
+                    FollowUpPolicy.shouldOpen(followUpSeconds, followUpsInChain, replyQualifiesForFollowUp())
                 // A continuing conversation keeps other devices ducked until it really finishes.
                 // This device ducked the others when it won arbitration, so it always unducks them.
                 // So does this device's own wake word duck (LocalWakeDuck), and barge-in, which goes
-                // straight on to a new request, keeps both.
-                if (!(reason == PipelineEndReason.END_OF_PIPELINE && continueConversation) && !bargingIn) {
+                // straight on to a new request, keeps both. The follow-up window keeps them too,
+                // and releases them itself if nobody speaks.
+                if (!(reason == PipelineEndReason.END_OF_PIPELINE && (continueConversation || openFollowUp)) && !bargingIn) {
                     config.eventBroadcaster.notifyEvent(Event(VacaUdpBroadcast.EVENT_PIPELINE_COMPLETED, "", ""))
                     LocalWakeDuck.release(config)
                 }
@@ -887,6 +919,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                         return
                     } else {
                         audioPipeline = null
+                        if (openFollowUp) openFollowUpWindow(followUpSeconds, this)
                     }
                 } else {
                     audioPipeline = null
@@ -898,8 +931,73 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             }
 
         }.also {
+            it.isFollowUp = followUp != null
             it.run(startStage)
         }
+    }
+
+    /**
+     * The follow-up window: after [replied]'s reply has played to the end, listens [seconds] for
+     * someone to speak without the wake word, with the listening glow on. If they do, a follow-up
+     * request starts (CONTINUE_CONVERSATION) with what they said; if not, it ends quietly: nothing
+     * is sent to Home Assistant and no sound plays. Wake word detection runs throughout, and a
+     * wake word, or anything Home Assistant starts, closes the window.
+     */
+    private fun openFollowUpWindow(seconds: Int, replied: SatelliteAudioPipeline) {
+        closeFollowUpWindow()
+        val windowId = System.currentTimeMillis()
+        lateinit var handle: FollowUpWindowJob
+        handle = FollowUpWindowJob(scope.launch(start = CoroutineStart.LAZY) {
+            var window: FollowUpWindow? = null
+            var handedOver = false
+            try {
+                // The reply's last audio is still playing out; listen once it has, as continue
+                // conversation does.
+                withTimeoutOrNull(FOLLOW_UP_PLAYOUT_WAIT_MS.milliseconds) {
+                    while (mediaManager.voicePlayer.isRunning()) delay(10.milliseconds)
+                }
+                if (audioPipeline != null || clientId.isEmpty() || config.isMuted) return@launch
+                // Still held from the request; this restarts its failsafe.
+                LocalWakeDuck.hold(config)
+                window = FollowUpWindow(microphone.audio, scope)
+                listeningIndicator.update(windowId, true)
+                Timber.i("FollowUp: listening ${seconds}s without the wake word (follow-up ${followUpsInChain + 1} of ${FollowUpPolicy.MAX_FOLLOW_UPS}, after reply [${replied.pipelineId}])")
+                if (!window.awaitSpeech(seconds * 1000L)) {
+                    Timber.i("FollowUp: no speech in ${seconds}s, back to wake word listening")
+                    return@launch
+                }
+                if (audioPipeline != null) return@launch
+                followUpsInChain++
+                Timber.i("FollowUp: speech started, sending follow-up $followUpsInChain to Home Assistant")
+                handedOver = true
+                // Same id as the window, so the listening glow carries straight on.
+                startAudioPipeline(PipelineStartMode.CONTINUE_CONVERSATION, windowId, followUp = window)
+            } finally {
+                if (!handedOver) {
+                    window?.cancel()
+                    listeningIndicator.update(windowId, false)
+                    if (!handle.replaced && audioPipeline == null) {
+                        config.eventBroadcaster.notifyEvent(Event(VacaUdpBroadcast.EVENT_PIPELINE_COMPLETED, "", ""))
+                        LocalWakeDuck.release(config)
+                    }
+                }
+            }
+        })
+        followUpWindowJob = handle
+        handle.job.start()
+    }
+
+    /**
+     * Closes the follow-up window if it is listening; a follow-up already sent carries on.
+     * [replaced]: something else is starting and sees to the ducking, which is then left alone.
+     */
+    private fun closeFollowUpWindow(replaced: Boolean = false) {
+        followUpWindowJob?.let {
+            if (it.job.isActive) Timber.d("FollowUp: window closed")
+            if (replaced) it.replaced = true
+            it.job.cancel()
+        }
+        followUpWindowJob = null
     }
 
     private suspend fun handleStopWord() {
@@ -914,6 +1012,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     }
 
     fun stopAudioPipeline() {
+        closeFollowUpWindow()
         audioPipeline?.stop()
         audioPipeline = null
     }
@@ -1293,5 +1392,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
         // Barge-in: the longest it waits for the old reply to stop before starting the new request.
         private const val BARGE_IN_SETTLE_MS = 1500L
+
+        // Follow-up window: the longest it waits for the reply's last audio to play out.
+        private const val FOLLOW_UP_PLAYOUT_WAIT_MS = 5000L
     }
 }

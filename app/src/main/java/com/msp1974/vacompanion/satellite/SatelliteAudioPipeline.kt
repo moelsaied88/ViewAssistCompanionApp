@@ -61,7 +61,9 @@ enum class PipelineEndReason {
     FORCE_STOPPED,
     TIMED_OUT,
     ERRORED,
-    DUPLICATE_WAKEUP
+    DUPLICATE_WAKEUP,
+    // A follow-up request (no wake word) in which Home Assistant heard no words: ends quietly.
+    NO_SPEECH,
 }
 
 interface IAudioPipeline {
@@ -96,6 +98,9 @@ abstract class SatelliteAudioPipeline(
     companion object {
         val CONTINUATION_STOP_WORDS = listOf("never mind")
 
+        /** Home Assistant's error codes for a request in which no words were heard. */
+        val NO_SPEECH_ERROR_CODES = setOf("stt-no-text-recognized")
+
         /**
          * Whether a pipeline in [stage] has a reply on its way or playing, so Home Assistant is
          * waiting for "played" before it counts the reply as over.
@@ -122,6 +127,20 @@ abstract class SatelliteAudioPipeline(
     private var shouldContinueConversation = config.continueConversation
     // Logs how long the spoken reply took to start, and how its audio arrived.
     private val replyTiming = ReplyTiming()
+
+    /**
+     * Started from the follow-up window (no wake word): if Home Assistant hears no words, it ends
+     * quietly, with no error sound or message. Set before [run].
+     */
+    var isFollowUp = false
+
+    // What the reply was, to decide whether the follow-up window opens after it.
+    @Volatile private var stoppedEarly = false
+    @Volatile private var replyPlayedToEnd = false
+    private var replyText: String? = null
+    private var replyBytes = 0L
+    private var replyBytesPerMs = 0
+    private var replyPeak = 0
     var stageStartTime: Long = System.currentTimeMillis()
     var pipelineStartMode: PipelineStartMode = PipelineStartMode.WAKE_WORD_DETECTED
     var pipelineStage = PipelineStage.INIT
@@ -237,6 +256,7 @@ abstract class SatelliteAudioPipeline(
                         PipelineEndReason.ERRORED -> { "Pipeline ended with an error" }
                         PipelineEndReason.TIMED_OUT -> { "Pipeline timed out at stage: $pipelineStage" }
                         PipelineEndReason.DUPLICATE_WAKEUP -> { "Pipeline ended due to duplicate wake up" }
+                        PipelineEndReason.NO_SPEECH -> { "Pipeline ended with no words heard" }
                         else -> { "Pipeline ended for unknown reason" }
                     }
                     Timber.d("$msg [$pipelineId]")
@@ -256,6 +276,7 @@ abstract class SatelliteAudioPipeline(
     }
 
     fun stop(endReason: PipelineEndReason = PipelineEndReason.FORCE_STOPPED) {
+        stoppedEarly = true
         if (pipelineStage != PipelineStage.ENDED) sendMessage(buildAudioStopMessage())
         // Stopped during the reply (wave, stop word, barge-in): stop the audio and tell Home
         // Assistant it was played, or it keeps the satellite "responding" until its TTS timeout.
@@ -268,6 +289,20 @@ abstract class SatelliteAudioPipeline(
         shouldContinueConversation = false
         pipelineRunning.complete(endReason)
     }
+
+    /**
+     * Whether the follow-up window may open after this pipeline: its reply was a spoken answer
+     * that played to the end (see [FollowUpPolicy.replyQualifies]). Read once it has ended.
+     */
+    fun replyQualifiesForFollowUp(): Boolean = FollowUpPolicy.replyQualifies(
+        answersARequest = pipelineStartMode == PipelineStartMode.WAKE_WORD_DETECTED ||
+            pipelineStartMode == PipelineStartMode.CONTINUE_CONVERSATION,
+        playedToEnd = replyPlayedToEnd,
+        stoppedEarly = stoppedEarly,
+        replyMs = if (replyBytesPerMs > 0) replyBytes / replyBytesPerMs else 0L,
+        replyPeak = replyPeak,
+        replyText = replyText,
+    )
 
     suspend fun processAudioPipelineMessage(packet: WyomingPacket) {
         when (packet.type) {
@@ -370,6 +405,7 @@ abstract class SatelliteAudioPipeline(
 
     internal fun handleSynthesize(packet: WyomingPacket) {
         val text = packet.getProp("text")
+        replyText = (replyText ?: "") + text
         if (text.isNotEmpty()) {
             onResponseTranscript(pipelineId, text)
         }
@@ -382,6 +418,7 @@ abstract class SatelliteAudioPipeline(
         val rate = msg.getProp("rate").toInt()
         val width = msg.getProp("width").toInt()
         val channels = msg.getProp("channels").toInt()
+        replyBytesPerMs = rate * width * channels / 1000
         try {
             withTimeout(1.seconds) {
                 // Polled often: every wait here delays the start of the reply.
@@ -410,6 +447,11 @@ abstract class SatelliteAudioPipeline(
                 val firstAudio = replyTiming.onAudioWritten()
                 mediaManager.voicePlayer.writeData(event.payload)
                 firstAudio?.let { Timber.i(it) }
+                replyBytes += event.payload.size
+                // Only until it is clearly not silent; no need to look at every sample after that.
+                if (replyPeak < FollowUpPolicy.SILENT_PEAK) {
+                    replyPeak = maxOf(replyPeak, FollowUpPolicy.peak16(event.payload))
+                }
             } catch (_: Exception) {
                 Timber.e("Error writing audio data")
             }
@@ -435,6 +477,7 @@ abstract class SatelliteAudioPipeline(
                 Timber.d("Audio stop timed out")
             } finally {
                 withContext(NonCancellable) {
+                    if (!stoppedEarly && replyBytes > 0) replyPlayedToEnd = true
                     sendPlayedOnce()
                     pipelineStage = PipelineStage.COMPLETED_TTS
                     handlePipelineEnded()
@@ -463,6 +506,15 @@ abstract class SatelliteAudioPipeline(
         if (isDuplicateWakeUp) {
             Timber.d("Speech-to-text cancelled to avoid duplicate wake-up. Handled gracefully.")
             pipelineRunning.complete(PipelineEndReason.DUPLICATE_WAKEUP)
+            return
+        }
+
+        // A follow-up with nothing said: someone or something made a noise, nobody asked anything.
+        if (isFollowUp && code in NO_SPEECH_ERROR_CODES) {
+            Timber.i("FollowUp: Home Assistant heard no words ($code), ending quietly")
+            shouldContinueConversation = false
+            sendMessage(buildAudioStopMessage())
+            pipelineRunning.complete(PipelineEndReason.NO_SPEECH)
             return
         }
 
