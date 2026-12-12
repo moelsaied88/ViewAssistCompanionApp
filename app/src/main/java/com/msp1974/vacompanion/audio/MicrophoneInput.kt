@@ -237,7 +237,7 @@ class MicrophoneInput (
                 // WebRTC levels the signal to a fixed output level; the mic gain setting then
                 // raises or lowers that, unless the microphone is being turned right down.
                 val micGainDb = config.micGain.toFloat().coerceIn(-MIC_GAIN_LIMIT_DB, MIC_GAIN_LIMIT_DB)
-                return suppressor.applyTo(processed, micGainDb)
+                return suppressor.applyTo(processed, micGainDb).also { webRtc?.noteOutput(it) }
             }
             return frame
         }

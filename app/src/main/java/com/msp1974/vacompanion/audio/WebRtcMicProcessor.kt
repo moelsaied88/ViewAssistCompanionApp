@@ -28,6 +28,8 @@ class WebRtcMicProcessor(
         val reader: EchoReference.Reader,
         val processRender: (samples: ShortArray, offset: Int) -> Int,
         val setStreamDelay: (delayMs: Int) -> Int,
+        // AEC3's {ERL, ERLE, delay ms, residual echo likelihood}, or null if unavailable.
+        val statistics: () -> DoubleArray? = { null },
     )
 
     private var closed = false
@@ -47,6 +49,9 @@ class WebRtcMicProcessor(
     @Volatile
     var referenceAudible = false
         private set
+
+    // For the "AEC: ..." line logged every [STATS_FRAMES] frames while something plays.
+    private val stats = AecStats()
 
     /**
      * Processes [input] and returns the result as a new array. WebRTC works on whole 10 ms frames,
@@ -81,9 +86,19 @@ class WebRtcMicProcessor(
                 Timber.w("WebRTC frame processing returned $result")
                 break
             }
+            if (echo != null) stats.onFrame(reference, offset, input, out, offset)
             offset += FRAME_SAMPLES
         }
+        if (echo != null && stats.framesSeen >= STATS_FRAMES) {
+            stats.report(echo.statistics())?.let { Timber.i("AEC: $it") }
+        }
         return out
+    }
+
+    /** The microphone's final output (after the mic gain setting), for the clipping count. */
+    @Synchronized
+    fun noteOutput(samples: ShortArray) {
+        if (echo != null) stats.onOutput(samples)
     }
 
     @Synchronized
@@ -103,6 +118,9 @@ class WebRtcMicProcessor(
          * frame sits in).
          */
         private const val STREAM_DELAY_HINT_MS = 60
+
+        /** How often the "AEC: ..." line is logged while something plays (30 s of capture). */
+        private const val STATS_FRAMES = 3_000
 
         /** [samples] made [gainDb] louder (or quieter, if negative), without wrapping when it clips. */
         fun applyGainDb(samples: ShortArray, gainDb: Float): ShortArray {
@@ -133,7 +151,7 @@ class WebRtcMicProcessor(
             Timber.i("WebRTC audio processing started")
             val echo = if (echoCancellation) {
                 Timber.i("AEC: WebRTC echo cancellation (AEC3) on, reference from this app's players (EchoRef)")
-                EchoFeed(EchoReference.shared.newReader(), apm::processRenderStream, apm::setStreamDelay)
+                EchoFeed(EchoReference.shared.newReader(), apm::processRenderStream, apm::setStreamDelay, apm::getEchoStatistics)
             } else {
                 Timber.i("AEC: WebRTC echo cancellation off")
                 null
