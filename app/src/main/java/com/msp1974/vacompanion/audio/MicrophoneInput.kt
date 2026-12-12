@@ -194,7 +194,10 @@ class MicrophoneInput (
         aecSource = AudioEffectSource.UNAVAILABLE
 
         // Catch if issue with audio enhancements and do not load any platform effects.
-        val skipHardwareEffects = UnsupportedFunctionsDevice.isIssueDevice(FunctionClasses.AUDIO_ENHANCEMENTS)
+        // The test build tries the platform echo canceller even on those devices, to see whether
+        // it lets the wake word through while the device itself is playing audio.
+        val skipHardwareEffects = !BuildConfig.TEST_BUILD &&
+            UnsupportedFunctionsDevice.isIssueDevice(FunctionClasses.AUDIO_ENHANCEMENTS)
 
         if (!skipHardwareEffects) {
             if (AcousticEchoCanceler.isAvailable()) {
@@ -209,7 +212,7 @@ class MicrophoneInput (
             Timber.d("Skipping hardware audio enhancements on this device")
         }
 
-        Timber.d(
+        Timber.i(
             "Audio enhancement - AGC: ${agcSource}, NS: ${nsSource}, AEC: ${aecSource}"
         )
     }
