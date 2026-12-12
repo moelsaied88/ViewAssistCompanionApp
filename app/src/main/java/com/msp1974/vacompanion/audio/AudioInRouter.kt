@@ -230,6 +230,9 @@ class AudioInRouter(
         } else if (event.eventName == "audioSourceMode") {
             Timber.i("Recording mode changed to ${deviceManager.config.audioSourceMode}, restarting microphone")
             debounceHandler.post { onPreferredMicrophoneChanged() }
+        } else if (event.eventName == "useBothMics") {
+            Timber.i("Use both microphones changed to ${deviceManager.config.useBothMics}, restarting microphone")
+            debounceHandler.post { onPreferredMicrophoneChanged() }
         }
     }
 

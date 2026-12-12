@@ -110,6 +110,15 @@ On each device that hears it (`Satellite.onWakeWordDetected` / `handleWakeWordDe
 2. If any other device listens for this wake word, it also reports to the master with
    `responding = true` and doesn't wait for an answer. This is so the decision for this wake word goes
    to this device and the others that heard it stand down.
+3. **Barge-in** (setting `barge_in`, "Interrupt with wake word", Settings > Experimental, on by
+   default): if the device was *speaking its reply* (`Satellite.isSpeakingReply`: TTS starting or
+   streaming, or the voice player still playing), it does steps 1 and 2 and then starts a new
+   pipeline as for a fresh wake word (`Satellite.bargeIn`). It cuts the reply at once, waits (up to
+   1.5 s) for the old pipeline to finish and its voice player to go, so its unduck can't land after
+   the new duck, then calls `handleWakeWordDetection` with `contest = false`: its own interruption
+   report has already won the decision, and a second report would be told it lost. While the reply
+   plays the wake word threshold is 0.1 higher, so the reply's own voice (mostly removed by echo
+   cancellation) is less likely to trigger it. Log keyword `BargeIn`.
 
 **Otherwise** this device is a candidate:
 
@@ -181,6 +190,8 @@ A wake word said while a device is responding is, for that device, an interrupti
   still talking.
 - If the interrupting device is the only one listening for that wake word, it simply interrupts; there
   is nobody to tell.
+- With barge-in on, a device interrupted while speaking its reply goes on to answer the new request
+  itself (see above); the others still stand down.
 - A device that interrupts isn't remembered as the last to have answered.
 
 ## Level and calibration

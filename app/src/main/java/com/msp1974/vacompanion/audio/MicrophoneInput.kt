@@ -3,6 +3,9 @@ package com.msp1974.vacompanion.audio
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.audiofx.AcousticEchoCanceler
 import androidx.annotation.RequiresPermission
@@ -49,6 +52,16 @@ class MicrophoneInput (
 
         // The `mic_gain` setting is clamped to this either side of 0 dB.
         private const val MIC_GAIN_LIMIT_DB = 10f
+
+        /** Whether this device has a built-in microphone that records 2 channels ("Use both microphones"). */
+        fun hasStereoBuiltInMic(context: Context): Boolean = try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.getDevices(AudioManager.GET_DEVICES_INPUTS).any {
+                it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC && it.channelCounts.contains(2)
+            }
+        } catch (e: Exception) {
+            false
+        }
     }
 
     // Guards reads/writes of audioRecord: recreateAudioRecord() runs on the main thread (via
@@ -57,6 +70,11 @@ class MicrophoneInput (
     // null mid-swap and throw, permanently killing wake-word capture (see issue #65).
     private val audioRecordLock = Any()
     private var audioRecord: AudioRecord? = null
+
+    // Set (under audioRecordLock, with audioRecord) when the AudioRecord records both built-in
+    // microphones as 2 channels; it combines them into the mono frames everything else expects.
+    // Null when recording 1 channel.
+    private var combiner: StereoMicCombiner? = null
 
     // Set (under audioRecordLock) by close(). Route-change callbacks arrive on the main thread
     // and can race a close() on another thread - without this, one that had already passed its
@@ -79,6 +97,8 @@ class MicrophoneInput (
 
     private val bufferSize =
         AudioRecord.getMinBufferSize(sampleRateInHz, channelConfig, audioFormat)
+    private val stereoBufferSize =
+        AudioRecord.getMinBufferSize(sampleRateInHz, AudioFormat.CHANNEL_IN_STEREO, audioFormat)
 
     val isRecording
         get() = audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING
@@ -95,6 +115,8 @@ class MicrophoneInput (
         }
     }
 
+    // Called with audioRecordLock held (from start() or recreateAudioRecord()), so combiner is set
+    // together with the AudioRecord it belongs to.
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     private fun createAudioRecord(): AudioRecord {
 
@@ -102,15 +124,51 @@ class MicrophoneInput (
 
         Timber.i(
             "Using microphone: ${preferred.device?.productName} ${AudioInRouter.getDeviceTypeName(preferred.device?.type ?: -1)}, AudioSource: ${VACAAudioFormat.getAudioSourceName(preferred.audioSource)}")
+
+        // "Use both microphones": record the built-in pair as 2 channels and combine them to mono.
+        // Anything that goes wrong falls back to the usual single channel.
+        if (wantsBothMics(preferred)) {
+            try {
+                val record = openAudioRecord(preferred, stereo = true)
+                if (record.channelCount == 2 && record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    combiner = StereoMicCombiner()
+                    Timber.i("Both microphones: recording 2 channels, combined to mono")
+                    return record
+                }
+                Timber.w("Both microphones: 2-channel recording didn't start (${record.channelCount} channel(s), state ${record.recordingState}), falling back to 1 channel")
+                runCatching { record.stop() }
+                runCatching { record.release() }
+                runCatching { aec?.release() }
+                aec = null
+            } catch (e: Exception) {
+                Timber.w("Both microphones: 2 channels could not be opened (${e.message}), falling back to 1 channel")
+            }
+        }
+        combiner = null
+        return openAudioRecord(preferred, stereo = false)
+    }
+
+    // Only when the setting is on, capture is from the built-in microphone (not USB, Bluetooth or
+    // wired) and that reports a 2-channel input. Elsewhere the setting does nothing.
+    private fun wantsBothMics(preferred: PreferredMicrophone): Boolean {
+        if (!config.useBothMics) return false
+        val device = preferred.device
+        if (device != null && device.type != AudioDeviceInfo.TYPE_BUILTIN_MIC) return false
+        return hasStereoBuiltInMic(context)
+    }
+
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    private fun openAudioRecord(preferred: PreferredMicrophone, stereo: Boolean): AudioRecord {
         val record = AudioRecord(
             preferred.audioSource,
             sampleRateInHz,
-            channelConfig,
+            if (stereo) AudioFormat.CHANNEL_IN_STEREO else channelConfig,
             audioFormat,
-            bufferSize * 2
+            (if (stereo) stereoBufferSize else bufferSize) * 2
         )
-        check(record.state == AudioRecord.STATE_INITIALIZED) {
-            "Failed to initialize AudioRecord"
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            record.release()
+            throw IllegalStateException("Failed to initialize AudioRecord")
         }
         micController.applyPreferredDevice(record, preferred.device)
         setupAudioEffects(record)
@@ -122,7 +180,7 @@ class MicrophoneInput (
             Timber.w("Microphone already started")
         }
         Timber.i("Microphone started")
-        if (BuildConfig.TEST_BUILD) MicReport.logActive(record)
+        if (BuildConfig.TEST_BUILD) MicReport.logActive(record, combinedToMono = stereo && record.channelCount == 2)
         return record
     }
 
@@ -151,17 +209,24 @@ class MicrophoneInput (
     }
 
     fun readShort(bufferSize: Int = VACAAudioFormat.DEFAULT_BUFFER_SIZE_IN_SHORTS, applyEnhancement: Boolean = true): ShortArray {
-        val audioBuffer = ShortArray(bufferSize)
         // Snapshot the current record under the lock rather than null-checking then reading -
         // otherwise a concurrent recreateAudioRecord() swap could be observed as null right
         // after the check, throwing and permanently ending the caller's read loop. A mid-swap
         // read now just yields no audio for this frame, same as any other short read.
-        val audioRecord = synchronized(audioRecordLock) { this.audioRecord } ?: return ShortArray(0)
+        val (audioRecord, combiner) = synchronized(audioRecordLock) { this.audioRecord to this.combiner }
+        if (audioRecord == null) return ShortArray(0)
+        // Recording both microphones: twice the samples (interleaved), combined back to bufferSize
+        // mono samples, so every frame from here on is exactly what a 1-channel read gives.
+        val audioBuffer = ShortArray(if (combiner != null) bufferSize * 2 else bufferSize)
         val readCount = audioRecord.read(audioBuffer, 0, audioBuffer.size)
         if (readCount > 0) {
-            val frame = audioBuffer.copyOfRange(0, readCount)
+            val frame = if (combiner != null) {
+                combiner.combine(audioBuffer, readCount / 2, hold = webRtc?.referenceAudible == true)
+            } else {
+                audioBuffer.copyOfRange(0, readCount)
+            }
             level?.update(frame, sampleRateInHz)
-            if (BuildConfig.TEST_BUILD) MicReport.level(frame, sampleRateInHz)
+            if (BuildConfig.TEST_BUILD) MicReport.level(frame, sampleRateInHz, combiner)
             if (applyEnhancement) {
                 // Too quiet to be speech: send silence, and leave WebRTC alone so its gain doesn't
                 // wind up on the noise.

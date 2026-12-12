@@ -59,6 +59,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -448,7 +449,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         Timber.i(
             "Experimental settings: wake word arbitration=${config.wakeWordArbitrationEnabled}, " +
                 "ducking scope=${config.duckScope}, " +
-                "suppress wake sound=${config.suppressWakeSound}, echo cancellation=${config.echoCancellation}, minimum mic level=${config.micMinLevel} dB, level calibration=${"%+.1f".format(config.wakeLevelOffsetDb)} dB"
+                "suppress wake sound=${config.suppressWakeSound}, echo cancellation=${config.echoCancellation}, " +
+                "interrupt with wake word=${config.bargeIn}, both microphones=${config.useBothMics}, minimum mic level=${config.micMinLevel} dB, level calibration=${"%+.1f".format(config.wakeLevelOffsetDb)} dB"
         )
         Timber.d("Starting Wake Word Detection")
         sendDiagnostics(0f, 0f)
@@ -471,7 +473,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
                 override suspend fun onWakeWordDetected(detection: WakeWordEngineProvider.WakeWordDetection) {
                     Timber.d("Wake word detected: $detection")
-                    if (isResponding()) {
+                    if (config.bargeIn && isSpeakingReply()) {
+                        bargeIn(detection)
+                    } else if (isResponding()) {
                         interruptResponse(detection)
                     } else if (mediaManager.alarmPlayer.isSounding()) {
                         onStopWordDetected(detection)
@@ -488,6 +492,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 override fun onDiagnostics(level: Float, lastDetectionLevel: Float) {
                     sendDiagnostics(level, lastDetectionLevel)
                 }
+
+                override fun wakeWordThresholdBoost(): Float =
+                    if (config.bargeIn && isSpeakingReply()) BARGE_IN_THRESHOLD_BOOST else 0f
 
             }.also {
                 Timber.d("Starting Wake Word Detection")
@@ -575,20 +582,80 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         }
     }
 
-    suspend fun handleWakeWordDetection(detection: WakeWordEngineProvider.WakeWordDetection) {
+    /** True while the assistant's spoken reply (or an announcement) is playing on this device. */
+    fun isSpeakingReply(): Boolean {
+        val pipeline = audioPipeline ?: return false
+        val stage = pipeline.pipelineStage
+        if (stage == PipelineStage.ENDED) return false
+        return stage == PipelineStage.STARTING_TTS || stage == PipelineStage.STREAMING_TTS ||
+            mediaManager.voicePlayer.isPlaying()
+    }
+
+    /**
+     * Barge-in ("Interrupt with wake word"): the wake word was heard while the reply was playing.
+     * The reply stops at once and a new request starts, just as for a wake word heard while idle.
+     *
+     * Arbitration: like any interruption, the other devices that heard it are told, and a device
+     * that is responding always wins, so none of them answers. This device then starts its new
+     * pipeline without contesting again (a second report would arrive after that decision and be
+     * told it lost).
+     */
+    private suspend fun bargeIn(detection: WakeWordEngineProvider.WakeWordDetection) {
+        Timber.i("BargeIn: wake word during reply, stopping playback (score=${detection.score})")
+        val level = MicLevelMonitor.calibrated(
+            microphone.level.peakDbfs(MicLevelMonitor.WAKE_WORD_WINDOW_MS), config.wakeLevelOffsetDb
+        )
+        VacaUdpBroadcast.instance?.reportInterruption(detection.score, level)
+
+        // Keep what is said from now on: the request follows the wake word straight away. Not yet
+        // registered as detectionBuffer, as the old pipeline's teardown cancels that one.
+        syncPreRoll()
+        val buffer = if (preRoll.isRunning) DetectionBuffer(preRoll) else DetectionBuffer(microphone.audio, scope)
+
+        // Cut the speech now, rather than when the pipeline's teardown stops the player service.
+        mediaManager.voicePlayer.forceStop()
+        cancelDetectionBuffer()
+        val old = audioPipeline
+        old?.stop()
+
+        // Start the new pipeline only once the old one has finished (so its unduck can't land
+        // after the new one's duck, nor its teardown clear the new one) and the voice player
+        // service has gone (the new pipeline starts its own), as continue conversation does.
+        val settled = withTimeoutOrNull(BARGE_IN_SETTLE_MS.milliseconds) {
+            old?.finished?.await()
+            while (mediaManager.voicePlayer.isRunning()) delay(10.milliseconds)
+        }
+        if (settled == null) Timber.w("BargeIn: the reply took over ${BARGE_IN_SETTLE_MS} ms to stop, starting the new request anyway")
+        if (audioPipeline === old) audioPipeline = null
+
+        if (mediaManager.alarmPlayer.isSounding()) {
+            handleAlarmAction(false)
+        }
+        handleWakeWordDetection(detection, contest = false, kept = buffer)
+    }
+
+    suspend fun handleWakeWordDetection(
+        detection: WakeWordEngineProvider.WakeWordDetection,
+        // False: start without arbitrating (barge-in has already settled it).
+        contest: Boolean = true,
+        // Audio already being kept since the wake word (barge-in); a new buffer is made otherwise.
+        kept: DetectionBuffer? = null,
+    ) {
         if (clientId.isEmpty()) {
             Timber.e("Unable to run audio pipeline. Satellite not connected to HA")
             val toastMessage = "No connection to Home Assistant.  Unable to respond to voice command."
             BroadcastSender.sendBroadcast(context, BroadcastSender.TOAST_MESSAGE, toastMessage)
+            kept?.cancel()
             return
         }
         soundEffectFinishTime = 0L
 
         // A spoken wake word never gets here while responding (it interrupts instead, see
         // onWakeWordDetected); a manual wake is simply ignored.
-        if (isResponding()) return
-
-        if (arbitratingWakeWord) return
+        if (isResponding() || arbitratingWakeWord) {
+            kept?.cancel()
+            return
+        }
         arbitratingWakeWord = true
 
         var buffer: DetectionBuffer? = null
@@ -605,14 +672,14 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             // takes effect from here, so a change needs no restart.
             syncPreRoll()
             val spoken = detection.wakeWordId != "manual_wake"
-            buffer = (if (spoken && preRoll.isRunning) DetectionBuffer(preRoll)
+            buffer = (kept ?: if (spoken && preRoll.isRunning) DetectionBuffer(preRoll)
                 else DetectionBuffer(microphone.audio, scope)).also { detectionBuffer = it }
             playWakeWordDetectionSound()
 
             val won = VacaUdpBroadcast.instance?.arbitrateWakeWord(
                 detection.score,
                 level,
-                contest = detection.wakeWordId != "manual_wake",
+                contest = contest && detection.wakeWordId != "manual_wake",
             ) ?: true
             if (!won) {
                 Timber.i("Another device is nearer to the speaker, not starting audio pipeline")
@@ -736,8 +803,13 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 sendSatelliteMessage(clientId, packet.type, packet.data, packet.payload)
             }
 
+            // A pipeline already replaced by a newer one (its teardown running late) must leave the
+            // newer one's kept audio and state alone.
+            private val superseded get() = audioPipeline.let { it != null && it !== this }
+
             override fun onStateChange(state: PipelineStage) {
                 Timber.d("Audio pipeline state: $state")
+                if (superseded) return
                 audioPipelineLastStateChange = System.currentTimeMillis()
                 listeningIndicator.update(pipelineId, state == PipelineStage.LISTENING || state == PipelineStage.VOICE_STARTED)
                 // Past listening the kept audio is of no use any more.
@@ -771,6 +843,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
             override fun onFinish(reason: PipelineEndReason, continueConversation: Boolean) {
                 Timber.i("Pipeline ended.  Restarting: $continueConversation")
+                if (superseded) return
                 cancelDetectionBuffer()
                 // A continuing conversation keeps other devices ducked until it really finishes.
                 // This device ducked the others when it won arbitration, so it always unducks them.
@@ -1191,5 +1264,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         // handleWakeWordEngineFailure().
         private const val MAX_WAKE_WORD_ENGINE_RESTART_ATTEMPTS = 3
         private const val WAKE_WORD_ENGINE_RESTART_DELAY_MS = 2000L
+
+        // Barge-in: how much the wake word threshold is raised while the reply plays, and the
+        // longest it waits for the old reply to stop before starting the new request.
+        private const val BARGE_IN_THRESHOLD_BOOST = 0.1f
+        private const val BARGE_IN_SETTLE_MS = 1500L
     }
 }

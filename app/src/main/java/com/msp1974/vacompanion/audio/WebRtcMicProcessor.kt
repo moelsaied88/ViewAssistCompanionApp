@@ -40,6 +40,15 @@ class WebRtcMicProcessor(
     private var renderFailed = false
 
     /**
+     * Whether the last frames processed had this app's own playback in their reference, that is,
+     * the device was playing something the echo canceller was taking out. "Use both microphones"
+     * holds its mix still while it is ([StereoMicCombiner]).
+     */
+    @Volatile
+    var referenceAudible = false
+        private set
+
+    /**
      * Processes [input] and returns the result as a new array. WebRTC works on whole 10 ms frames,
      * so any trailing part of a frame is passed through as it is. The microphone reads in whole
      * frames, so in practice there is none.
@@ -53,7 +62,7 @@ class WebRtcMicProcessor(
         val frames = out.size / FRAME_SAMPLES
         if (echo != null && frames > 0) {
             if (reference.size < frames * FRAME_SAMPLES) reference = ShortArray(frames * FRAME_SAMPLES)
-            echo.reader.read(reference, frames)
+            referenceAudible = echo.reader.read(reference, frames) > 0
         }
         var offset = 0
         while (offset + FRAME_SAMPLES <= out.size) {

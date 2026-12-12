@@ -43,6 +43,11 @@ interface IWakeWordHandler {
 
     fun onDiagnostics(level: Float, lastDetectionLevel: Float)
 
+    // Added to the wake word threshold for the detection being judged. Barge-in raises it a
+    // little while the assistant's reply is playing, so the reply's own voice (mostly taken out by
+    // echo cancellation) is less likely to wake the device.
+    fun wakeWordThresholdBoost(): Float = 0f
+
     // Called when the wake word engine's audio/detection loop ends on its own (an uncancelled
     // exception), as opposed to being stopped deliberately via stop(). The caller decides
     // whether/how to recover (see issue #65 - previously nothing did, leaving capture dead).
@@ -62,6 +67,9 @@ abstract class SatelliteWakeWorkHandler(
         // comfortably cover normal teardown time; if it's hit, that's a real problem worth
         // surfacing (see stop()), not silently ignoring.
         private const val STOP_TIMEOUT_MS = 1000L
+
+        // A raised (barge-in) threshold never goes above this, so a detection stays possible.
+        private const val MAX_BOOSTED_THRESHOLD = 0.99f
     }
 
     val config = deviceManager.config
@@ -85,6 +93,7 @@ abstract class SatelliteWakeWorkHandler(
     private val rearmGate = DetectionRearmGate() // REARM-FILTER
     private val detectionCooldownMs: Long = 2000L
     private var lastWakeDetectionTimestamp = 0L
+    private var lastBoostLogMs = 0L
 
     private fun hasRecordAudioPermission(): Boolean =
         Permissions(context, deviceManager).hasPermission(Manifest.permission.RECORD_AUDIO)
@@ -192,7 +201,18 @@ abstract class SatelliteWakeWorkHandler(
                             holdLastDetectionLevel(it.detection.score)
                             // REARM-FILTER: the rest of a word that has already been detected is not a new detection.
                             val wakeWordId = it.detection.wakeWordId
-                            val outcome = rearmGate.onScore(wakeWordId, it.detection.score, it.detection.detected, config.wakeWordThreshold)
+                            // The threshold in force: higher while barge-in is listening over a reply.
+                            val boost = wakeWordThresholdBoost()
+                            val threshold = if (boost > 0f) (config.wakeWordThreshold + boost).coerceAtMost(MAX_BOOSTED_THRESHOLD) else config.wakeWordThreshold
+                            val detected = it.detection.detected && it.detection.score >= threshold
+                            if (it.detection.detected && !detected) {
+                                val now = System.currentTimeMillis()
+                                if (now - lastBoostLogMs >= detectionCooldownMs) {
+                                    lastBoostLogMs = now
+                                    Timber.i("BargeIn: wake word score ${it.detection.score} during reply is under the stricter threshold $threshold, ignored")
+                                }
+                            }
+                            val outcome = rearmGate.onScore(wakeWordId, it.detection.score, detected, threshold)
                             if (outcome == DetectionRearmGate.Outcome.RESIDUAL && rearmGate.suppressed(wakeWordId) == 1) {
                                 Timber.i("Ignoring the rest of the ${it.detection.wakeWord} detection already acted on (score ${it.detection.score}); further frames are not logged")
                             }

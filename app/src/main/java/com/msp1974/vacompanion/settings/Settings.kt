@@ -259,6 +259,28 @@ class APPConfig @Inject constructor(val context: Context) {
             if (old != value) eventBroadcaster.notifyEvent(Event("echoCancellation", old, value))
         }
 
+    // Barge-in: saying the wake word while the assistant's reply is playing stops the reply and
+    // starts a new request. Off, the wake word only stops the reply. On by default. Stored on the
+    // device; read at each detection, so a change applies at once.
+    var bargeIn: Boolean
+        get() = this.sharedPrefs.getBoolean("barge_in", true)
+        set(value) {
+            val old = bargeIn
+            this.sharedPrefs.edit { putBoolean("barge_in", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("bargeIn", old, value))
+        }
+
+    // Record both built-in microphones (2 channels) and combine them to mono. Only does anything on
+    // a device whose built-in microphone records 2 channels. On by default. Stored on the device; a
+    // change restarts the microphone.
+    var useBothMics: Boolean
+        get() = this.sharedPrefs.getBoolean("use_both_mics", true)
+        set(value) {
+            val old = useBothMics
+            this.sharedPrefs.edit { putBoolean("use_both_mics", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("useBothMics", old, value))
+        }
+
     // Send the wake word's own audio at the start of the pipeline, so Home Assistant can check it.
     // Off by default: it needs an integration that tells Home Assistant how long that audio is.
     var sendWakeWordAudio: Boolean
@@ -661,6 +683,8 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["screen_orientation_mode"]?.jsonPrimitive?.contentOrNull?.let { screenOrientationMode = it }
         settings["continue_conversation"]?.jsonPrimitive?.booleanOrNull?.let { continueConversation = it }
         settings["suppress_wake_sound"]?.jsonPrimitive?.booleanOrNull?.let { suppressWakeSound = it }
+        settings["barge_in"]?.jsonPrimitive?.booleanOrNull?.let { bargeIn = it }
+        settings["use_both_mics"]?.jsonPrimitive?.booleanOrNull?.let { useBothMics = it }
         settings["send_wake_word_audio"]?.jsonPrimitive?.booleanOrNull?.let { sendWakeWordAudio = it }
         settings["mic_min_level"]?.jsonPrimitive?.intOrNull?.let { micMinLevel = it }
         settings["quick_actions"]?.jsonPrimitive?.booleanOrNull?.let { enableQuickActions = it }

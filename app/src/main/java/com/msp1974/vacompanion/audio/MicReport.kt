@@ -70,10 +70,12 @@ object MicReport {
         }
     }
 
-    fun logActive(record: AudioRecord) {
+    // [combinedToMono]: "Use both microphones" is recording 2 channels and combining them.
+    fun logActive(record: AudioRecord, combinedToMono: Boolean = false) {
         try {
             line("recording with ${VACAAudioFormat.getAudioSourceName(record.audioSource)}, " +
-                "${record.channelCount} channel(s), ${record.sampleRate} Hz, device=${record.routedDevice?.productName}")
+                "${record.channelCount} channel(s)${if (combinedToMono) " combined to mono" else ""}, " +
+                "${record.sampleRate} Hz, device=${record.routedDevice?.productName}")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 for (m in record.activeMicrophones) {
                     line("active mic id=${m.id} desc=${m.description} location=${m.location}")
@@ -120,7 +122,8 @@ object MicReport {
     private var peak = 0
     private var started = 0L
 
-    fun level(frame: ShortArray, sampleRate: Int) {
+    // [combiner]: when both microphones are recorded, how they were combined is logged with the level.
+    fun level(frame: ShortArray, sampleRate: Int, combiner: StereoMicCombiner? = null) {
         for (s in frame) {
             sumSquares += s.toDouble() * s
             val a = kotlin.math.abs(s.toInt())
@@ -131,6 +134,7 @@ object MicReport {
         if (samples >= sampleRate * 10L) {
             val rms = sqrt(sumSquares / samples)
             line("level 10s: rms ${dbfs(rms)} dBFS, peak ${dbfs(peak.toDouble())} dBFS")
+            combiner?.let { line("both mics 10s: ${it.takeStats()}") }
             sumSquares = 0.0; samples = 0; peak = 0
         }
     }

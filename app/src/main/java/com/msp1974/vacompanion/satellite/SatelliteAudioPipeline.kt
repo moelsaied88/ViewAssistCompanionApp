@@ -98,6 +98,9 @@ abstract class SatelliteAudioPipeline(
 
     private val json = Json { ignoreUnknownKeys = true }
     private var pipelineRunning = CompletableDeferred<PipelineEndReason>()
+
+    /** Completes once this pipeline has ended and [onFinish] has run (barge-in waits for it). */
+    val finished = CompletableDeferred<Unit>()
     private var audioInMessageQueue = Channel<WyomingPacket>(capacity = 1000)
     private var micJob: Job? = null
     private val audioDSP = AudioDSP()
@@ -224,9 +227,13 @@ abstract class SatelliteAudioPipeline(
                         else -> { "Pipeline ended for unknown reason" }
                     }
                     Timber.d("$msg [$pipelineId]")
-                    mediaManager.voicePlayer.stop()
-                    pipelineStage = PipelineStage.ENDED
-                    onFinish(result, shouldContinueConversation)
+                    try {
+                        mediaManager.voicePlayer.stop()
+                        pipelineStage = PipelineStage.ENDED
+                        onFinish(result, shouldContinueConversation)
+                    } finally {
+                        finished.complete(Unit)
+                    }
                 }
             }
         }
