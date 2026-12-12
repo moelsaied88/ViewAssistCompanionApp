@@ -30,6 +30,11 @@ class EchoReference internal constructor(private val nanoClock: () -> Long) {
 
     private val sources = mutableListOf<Source>()
 
+    // Reference samples that had to be clamped to the 16-bit range (a float source over full
+    // scale, or sources summed over it), since the last stats line. A clipped reference is no
+    // longer a linear copy of what was played, which hurts the echo canceller.
+    private var clipped = 0L
+
     /** The source called [name], created on first use. Players keep the same name across tracks. */
     fun source(name: String): Source = synchronized(this) {
         sources.firstOrNull { it.name == name } ?: Source(name).also { sources.add(it) }
@@ -126,8 +131,9 @@ class EchoReference internal constructor(private val nanoClock: () -> Long) {
         }
 
         private fun emit(sample: Double) {
-            frame[frameFill++] = sample.roundToInt()
-                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            val v = sample.roundToInt()
+            if (v > Short.MAX_VALUE || v < Short.MIN_VALUE) clipped++
+            frame[frameFill++] = v.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
             if (frameFill == FRAME_SAMPLES) {
                 frameFill = 0
                 commitFrame()
@@ -203,7 +209,9 @@ class EchoReference internal constructor(private val nanoClock: () -> Long) {
                 }
                 val base = f * FRAME_SAMPLES
                 for (n in 0 until FRAME_SAMPLES) {
-                    out[base + n] = mix[n].coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    val v = mix[n]
+                    if (v > Short.MAX_VALUE || v < Short.MIN_VALUE) clipped++
+                    out[base + n] = v.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                 }
                 if (any) audible++
                 nextSlot++
@@ -215,11 +223,12 @@ class EchoReference internal constructor(private val nanoClock: () -> Long) {
                 if (withAudio > 0) {
                     Timber.i(
                         "EchoRef: AEC fed $fed reference frames in ${(now - windowStart) / 100} s, " +
-                            "$withAudio with audio, ${fed - withAudio} silence, $resyncs resyncs " +
-                            "(sources: ${heard.joinToString()})"
+                            "$withAudio with audio, ${fed - withAudio} silence, $resyncs resyncs, " +
+                            "$clipped samples clipped (sources: ${heard.joinToString()})"
                     )
                 }
                 windowStart = now
+                clipped = 0
                 fed = 0
                 withAudio = 0
                 resyncs = 0
