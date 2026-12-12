@@ -3,6 +3,8 @@ package com.msp1974.vacompanion.wakeword
 import android.content.Context
 import com.msp1974.vacompanion.utils.CustomFileDownloader.Companion.CUSTOM_DIR
 import com.msp1974.vacompanion.utils.CustomFileDownloader.Companion.WAKEWORDS_DIR
+import com.msp1974.vacompanion.wakeword.livekit.providers.LiveKitAssetProvider
+import com.msp1974.vacompanion.wakeword.livekit.providers.LiveKitCustomProvider
 import com.msp1974.vacompanion.wakeword.microwakeword.providers.MicroWakeWordAssetProvider
 import com.msp1974.vacompanion.wakeword.microwakeword.providers.MicroWakeWordCustomProvider
 import com.msp1974.vacompanion.wakeword.models.WakeWordWithId
@@ -61,6 +63,12 @@ class AvailableWakeWords(
                         targetDir,
                         extension = OpenWakeWordAssetProvider.TFLITE_EXT
                     ).get()
+                    availableWakeWords[wakeWordType.toString()] = assets + custom
+                }
+
+                WakeWordEngineModel.LIVEKIT -> {
+                    val assets = LiveKitAssetProvider(context.assets).get()
+                    val custom = LiveKitCustomProvider(targetDir).get()
                     availableWakeWords[wakeWordType.toString()] = assets + custom
                 }
             }

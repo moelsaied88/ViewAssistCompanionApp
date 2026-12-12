@@ -4,6 +4,7 @@ import android.content.Context
 import com.msp1974.vacompanion.device.DeviceManager
 import com.msp1974.vacompanion.settings.APPConfig
 import com.msp1974.vacompanion.utils.Helpers.Companion.round
+import com.msp1974.vacompanion.wakeword.livekit.LiveKitWakeWordEngine
 import com.msp1974.vacompanion.wakeword.microwakeword.MicroWakeWordEngine
 import com.msp1974.vacompanion.wakeword.microwakeword.providers.MicroWakeWordAssetProvider
 import com.msp1974.vacompanion.wakeword.models.WakeWordWithId
@@ -80,6 +81,17 @@ open class WakeWordEngine(
                     context = context,
                     deviceManager = deviceManager,
                     engine = WakeWordEngineModel.OPENWAKEWORD_RT,
+                    activeWakeWords = activeWakeWords,
+                    availableWakeWords = availableWakeWords,
+                    audio = audio,
+                    detectionCooldownMs = 1500L,
+                    muted = requestedMuted
+                )
+            }
+            WakeWordEngineModel.LIVEKIT -> {
+                return LiveKitWakeWordEngine(
+                    context = context,
+                    deviceManager = deviceManager,
                     activeWakeWords = activeWakeWords,
                     availableWakeWords = availableWakeWords,
                     audio = audio,

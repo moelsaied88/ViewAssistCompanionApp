@@ -36,6 +36,8 @@ class SatelliteCustomFilesHandler(
                 WakeWordType.OPENWAKEWORD
             } else if (typeKey == WakeWordType.OPENWAKEWORD_RT.toString().lowercase()) {
                 WakeWordType.OPENWAKEWORD_RT
+            } else if (typeKey == WakeWordType.LIVEKIT.toString().lowercase()) {
+                WakeWordType.LIVEKIT
             } else {
                 continue
             }
@@ -54,9 +56,10 @@ class SatelliteCustomFilesHandler(
                     WakeWordType.MICROWAKEWORD -> listOf("json", "tflite")
                     WakeWordType.OPENWAKEWORD -> listOf("onnx")
                     WakeWordType.OPENWAKEWORD_RT -> listOf("tflite")
+                    WakeWordType.LIVEKIT -> listOf("onnx")
                 }
 
-                if (wakeWordModelType == WakeWordType.OPENWAKEWORD || wakeWordModelType == WakeWordType.OPENWAKEWORD_RT) {
+                if (wakeWordModelType != WakeWordType.MICROWAKEWORD) {
                     val missingExtensions = mutableListOf<String>()
                     for (ext in extensions) {
                         if (force || !customFileDownloader.wakeWordFileExists(wakeWordModelType, "$name.$ext")) {

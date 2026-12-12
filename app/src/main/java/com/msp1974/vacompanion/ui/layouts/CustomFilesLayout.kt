@@ -48,16 +48,18 @@ private val FILE_CATEGORIES = listOf(
     FileCategory("Alarms", Icons.Default.Alarm, Color(0xFFF59E0B)),          // amber
 )
 
-private val ENGINES = listOf("microWakeWord", "openWakeWord", "openWakeWord_rt")
+private val ENGINES = listOf("microWakeWord", "openWakeWord", "openWakeWord_rt", "LiveKit")
 
 private fun engineType(index: Int) = when (index) {
     1 -> WakeWordType.OPENWAKEWORD
     2 -> WakeWordType.OPENWAKEWORD_RT
+    3 -> WakeWordType.LIVEKIT
     else -> WakeWordType.MICROWAKEWORD
 }
 
 private fun categoryCount(files: CustomFilesState, index: Int): Int = when (index) {
-    0 -> files.microWakeWords.size + files.openWakeWords.size + files.openWakeWordsRT.size
+    0 -> files.microWakeWords.size + files.openWakeWords.size + files.openWakeWordsRT.size +
+        files.liveKitWakeWords.size
     1 -> files.sounds.size
     else -> files.alarms.size
 }
@@ -82,6 +84,7 @@ fun CustomFilesLayout(
             0 -> state.customFiles.microWakeWords
             1 -> state.customFiles.openWakeWords
             2 -> state.customFiles.openWakeWordsRT
+            3 -> state.customFiles.liveKitWakeWords
             else -> emptyList()
         }
         1 -> state.customFiles.sounds

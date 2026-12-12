@@ -115,6 +115,7 @@ data class CustomFilesState(
     val microWakeWords: List<String> = emptyList(),
     val openWakeWords: List<String> = emptyList(),
     val openWakeWordsRT: List<String> = emptyList(),
+    val liveKitWakeWords: List<String> = emptyList(),
     val sounds: List<AvailableWakeSound> = emptyList(),
     val alarms: List<AvailableAlarm> = emptyList(),
     val isDownloading: Boolean = false,
@@ -806,6 +807,7 @@ class VAViewModel @Inject constructor(
                         microWakeWords = customFileDownloader.listCustomWakeWordModels(WakeWordType.MICROWAKEWORD),
                         openWakeWords = customFileDownloader.listCustomWakeWordModels(WakeWordType.OPENWAKEWORD),
                         openWakeWordsRT = customFileDownloader.listCustomWakeWordModels(WakeWordType.OPENWAKEWORD_RT),
+                        liveKitWakeWords = customFileDownloader.listCustomWakeWordModels(WakeWordType.LIVEKIT),
                         // For management UI, we only want to show custom files (not assets)
                         sounds = customFileDownloader.listAvailableCustomWakeSounds(),
                         alarms = customFileDownloader.listAvailableCustomAlarms()

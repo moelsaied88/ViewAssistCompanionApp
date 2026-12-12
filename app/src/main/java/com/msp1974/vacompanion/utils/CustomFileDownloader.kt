@@ -27,7 +27,8 @@ import kotlin.io.path.exists
 enum class WakeWordType {
     OPENWAKEWORD,
     OPENWAKEWORD_RT,
-    MICROWAKEWORD
+    MICROWAKEWORD,
+    LIVEKIT
 }
 
 /**
@@ -122,6 +123,7 @@ class CustomFileDownloader(private val context: Context, val deviceManager: Devi
             WakeWordType.MICROWAKEWORD -> listOf("$fileNameBase.json", "$fileNameBase.tflite")
             WakeWordType.OPENWAKEWORD -> listOf("$fileNameBase.onnx")
             WakeWordType.OPENWAKEWORD_RT -> listOf("$fileNameBase.tflite")
+            WakeWordType.LIVEKIT -> listOf("$fileNameBase.onnx")
         }
         var allDeleted = true
         for (file in files) {
@@ -150,6 +152,7 @@ class CustomFileDownloader(private val context: Context, val deviceManager: Devi
             WakeWordType.MICROWAKEWORD -> listOf("json", "tflite")
             WakeWordType.OPENWAKEWORD -> listOf("onnx")
             WakeWordType.OPENWAKEWORD_RT -> listOf("tflite")
+            WakeWordType.LIVEKIT -> listOf("onnx")
         }
 
         val baseUrl = deviceManager.authenticationManager.getBaseUrl()
