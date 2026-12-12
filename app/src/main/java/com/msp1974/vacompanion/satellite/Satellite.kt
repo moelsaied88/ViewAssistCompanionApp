@@ -13,6 +13,7 @@ import androidx.core.net.toUri
 import com.msp1974.vacompanion.audio.AudioDSP
 import com.msp1974.vacompanion.audio.AudioOutputRouter
 import com.msp1974.vacompanion.audio.DetectionBuffer
+import com.msp1974.vacompanion.audio.LocalWakeDuck
 import com.msp1974.vacompanion.audio.MicLevelMonitor
 import com.msp1974.vacompanion.audio.MicrophoneAudioStream
 import com.msp1974.vacompanion.audio.PreRollRing
@@ -391,6 +392,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
         stopAudioPipeline()
         listeningIndicator.clear()
+        LocalWakeDuck.release(config)
 
         mediaManager.stopAll()
 
@@ -542,6 +544,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
     @Volatile private var arbitratingWakeWord = false
 
+    // True while barge-in replaces the reply's pipeline with a new one: the old one's end then
+    // leaves the ducking (this device's and the group's) in place for the new request.
+    @Volatile private var bargingIn = false
+
     // Audio kept from the moment a wake word was heard until this device knows whether it answers.
     @Volatile private var detectionBuffer: DetectionBuffer? = null
 
@@ -613,6 +619,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         val buffer = if (preRoll.isRunning) DetectionBuffer(preRoll) else DetectionBuffer(microphone.audio, scope)
 
         // Cut the speech now, rather than when the pipeline's teardown stops the player service.
+        // The music stays down for the new request.
+        LocalWakeDuck.hold(config)
+        bargingIn = true
         mediaManager.voicePlayer.forceStop()
         cancelDetectionBuffer()
         val old = audioPipeline
@@ -627,6 +636,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         }
         if (settled == null) Timber.w("BargeIn: the reply took over ${BARGE_IN_SETTLE_MS} ms to stop, starting the new request anyway")
         if (audioPipeline === old) audioPipeline = null
+
+        bargingIn = false
 
         if (mediaManager.alarmPlayer.isSounding()) {
             handleAlarmAction(false)
@@ -674,6 +685,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             val spoken = detection.wakeWordId != "manual_wake"
             buffer = (kept ?: if (spoken && preRoll.isRunning) DetectionBuffer(preRoll)
                 else DetectionBuffer(microphone.audio, scope)).also { detectionBuffer = it }
+            // The device's own music goes down now, so the command is heard over it; it comes
+            // back up when the pipeline ends, or below if this device doesn't answer.
+            LocalWakeDuck.hold(config)
             playWakeWordDetectionSound()
 
             val won = VacaUdpBroadcast.instance?.arbitrateWakeWord(
@@ -704,6 +718,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             buffer?.let {
                 it.cancel()
                 if (detectionBuffer === it) detectionBuffer = null
+                // No pipeline was started (lost arbitration, or an error).
+                LocalWakeDuck.release(config)
             }
         }
     }
@@ -848,8 +864,11 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 cancelDetectionBuffer()
                 // A continuing conversation keeps other devices ducked until it really finishes.
                 // This device ducked the others when it won arbitration, so it always unducks them.
-                if (!(reason == PipelineEndReason.END_OF_PIPELINE && continueConversation)) {
+                // So does this device's own wake word duck (LocalWakeDuck), and barge-in, which goes
+                // straight on to a new request, keeps both.
+                if (!(reason == PipelineEndReason.END_OF_PIPELINE && continueConversation) && !bargingIn) {
                     config.eventBroadcaster.notifyEvent(Event(VacaUdpBroadcast.EVENT_PIPELINE_COMPLETED, "", ""))
+                    LocalWakeDuck.release(config)
                 }
                 if (reason == PipelineEndReason.END_OF_PIPELINE) {
                     if (continueConversation) {
@@ -857,6 +876,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                             while (mediaManager.voicePlayer.isRunning()) {
                                 delay(10.milliseconds)
                             }
+                            // Still held from the first turn; this restarts its failsafe.
+                            LocalWakeDuck.hold(config)
                             startAudioPipeline(PipelineStartMode.CONTINUE_CONVERSATION)
                         }
                         return

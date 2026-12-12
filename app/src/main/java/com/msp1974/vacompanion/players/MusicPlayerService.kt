@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import com.msp1974.vacompanion.audio.AudioOutputRouter
+import com.msp1974.vacompanion.audio.LocalWakeDuck
 import com.msp1974.vacompanion.audio.EchoReference
 import com.msp1974.vacompanion.broadcasts.VacaBroadcastMessage
 import com.msp1974.vacompanion.utils.Event
@@ -135,6 +136,15 @@ class MusicPlayerService : Service(), EventListener {
             }
         } else if (event.eventName == "remotePipelineCompleted") {
             Handler(Looper.getMainLooper()).post { if (isRelevantTo(event)) remoteUnduck() }
+        } else if (event.eventName == LocalWakeDuck.EVENT) {
+            // This device's own wake word: duck at once, back up when its pipeline has ended.
+            Handler(Looper.getMainLooper()).post {
+                if (event.newValue == true) {
+                    if (mediaPlayer?.isPlaying == true) duckVolume()
+                } else {
+                    remoteUnduck()
+                }
+            }
         }
     }
 
@@ -148,7 +158,7 @@ class MusicPlayerService : Service(), EventListener {
     private fun remoteUnduck() {
         remoteDuckTimeout?.cancel()
         remoteDuckTimeout = null
-        if (ducked && VoicePlayerService.sInstance?.hasAudioFocus != true) unDuckVolume()
+        if (ducked && VoicePlayerService.sInstance?.hasAudioFocus != true && !LocalWakeDuck.held) unDuckVolume()
     }
 
     val mediaPlayerListener = object : Player.Listener {
@@ -478,7 +488,7 @@ class MusicPlayerService : Service(), EventListener {
         // happened to our own request; onVoicePlaybackEnded() below is what un-ducks us once
         // the pipeline genuinely finishes, since no further focus callback of our own will
         // fire while we keep holding GAIN continuously.
-        if (VoicePlayerService.sInstance?.hasAudioFocus != true) unDuckVolume()
+        if (VoicePlayerService.sInstance?.hasAudioFocus != true && !LocalWakeDuck.held) unDuckVolume()
     }
 
     /**
@@ -487,7 +497,8 @@ class MusicPlayerService : Service(), EventListener {
      * for why this can't just be inferred from our own focus callbacks in that scenario.
      */
     fun onVoicePlaybackEnded() {
-        if (ducked) unDuckVolume()
+        // Still held while this device's own request is under way (LocalWakeDuck).
+        if (ducked && !LocalWakeDuck.held) unDuckVolume()
     }
 
     private fun getDuckingVolume(): Float {

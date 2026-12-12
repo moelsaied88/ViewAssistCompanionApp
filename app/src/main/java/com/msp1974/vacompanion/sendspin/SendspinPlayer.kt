@@ -12,6 +12,7 @@ import android.util.Patterns
 import com.msp1974.sendspin.NativeSendspin
 import com.msp1974.sendspin.NativeSendspinCallbacks
 import com.msp1974.vacompanion.broadcasts.VacaBroadcastMessage
+import com.msp1974.vacompanion.audio.LocalWakeDuck
 import com.msp1974.vacompanion.audio.AudioOutputRouter
 import com.msp1974.vacompanion.players.VoicePlayerService
 import com.msp1974.vacompanion.settings.APPConfig
@@ -382,7 +383,10 @@ class SendspinPlayer(
 
     private fun duckLevel(): Float = (config.duckingVolume / 50f).coerceIn(0f, 1f)
 
-    private fun voiceHoldsFocus(): Boolean = VoicePlayerService.sInstance?.hasAudioFocus == true
+    // Also true while this device's own wake word request is under way (LocalWakeDuck), so the
+    // music stays down until it has ended.
+    private fun voiceHoldsFocus(): Boolean =
+        VoicePlayerService.sInstance?.hasAudioFocus == true || LocalWakeDuck.held
 
     private fun duck() {
         mainHandler.removeCallbacks(unduckStep)
@@ -481,6 +485,14 @@ class SendspinPlayer(
                 }
             }
             "remotePipelineCompleted" -> mainHandler.post { if (isRelevantTo(event)) remoteUnduck.run() }
+            // This device's own wake word: duck at once, back up when its pipeline has ended.
+            LocalWakeDuck.EVENT -> mainHandler.post {
+                if (event.newValue == true) {
+                    if (synchronized(nowPlayingLock) { streamActive }) duck()
+                } else if (ducked && !voiceHoldsFocus()) {
+                    unduck()
+                }
+            }
         }
     }
 
