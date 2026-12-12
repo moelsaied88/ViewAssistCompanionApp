@@ -206,9 +206,11 @@ abstract class SatelliteWakeWorkHandler(
                             holdLastDetectionLevel(it.detection.score)
                             // REARM-FILTER: the rest of a word that has already been detected is not a new detection.
                             val wakeWordId = it.detection.wakeWordId
-                            // The threshold in force: raised by the barge-in margin while a reply plays.
+                            // The threshold in force: raised by the barge-in margin while a reply plays,
+                            // otherwise lowered while someone looks at the device (look to talk, which
+                            // leaves the threshold alone while a reply plays).
                             val margin = bargeInMargin()
-                            val threshold = if (margin != null && margin > 0f) (config.wakeWordThreshold + margin).coerceAtMost(MAX_BOOSTED_THRESHOLD) else config.wakeWordThreshold
+                            val threshold = if (margin != null && margin > 0f) (config.wakeWordThreshold + margin).coerceAtMost(MAX_BOOSTED_THRESHOLD) else config.detectionThreshold
                             val detected = it.detection.detected && it.detection.score >= threshold
                             if (margin != null && it.detection.score >= threshold - BARGE_IN_LOG_BELOW) {
                                 val now = System.currentTimeMillis()
@@ -309,7 +311,7 @@ abstract class SatelliteWakeWorkHandler(
     }
 
     private suspend fun wakeWordDetected(detection: WakeWordEngineProvider.WakeWordDetection) {
-        Timber.i("${detection.wakeWord} wake word detected at ${detection.score}, threshold is ${config.wakeWordThreshold}")
+        Timber.i("${detection.wakeWord} wake word detected at ${detection.score}, threshold is ${config.detectionThreshold}")
         lastWakeDetectionTimestamp = detection.timestamp
         firebase.logEvent(
             FirebaseManager.WAKE_WORD_DETECTED, mapOf(

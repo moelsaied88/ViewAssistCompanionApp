@@ -125,7 +125,8 @@ class LiveKitWakeWordEngine(
         val detections = mutableListOf<WakeWordDetection>()
         for ((wakeWord, stream) in streams) {
             val score = stream.feed(frame) ?: continue
-            val detected = score >= config.wakeWordThreshold
+            // The threshold in force: lowered while someone looks at the device (look to talk).
+            val detected = score >= config.detectionThreshold
             if (detected) onDetected(wakeWord.id, stream, timestamp)
             detections.add(
                 WakeWordDetection(

@@ -93,6 +93,30 @@ fun experimentalConfig(vm: VAViewModel): ConfigSection {
                 ),
                 get = { c.waveSensitivity }, set = { c.waveSensitivity = it })
                 .enabledWhen { c.waveToStop },
+            ConfigItem.Toggle(CAMERA, "Look to talk",
+                "While the camera sees someone looking at this device, the wake word counts at a lower threshold, so it's easier to wake. The usual threshold is back 2 seconds after nobody is seen looking. Works only while camera motion detection is set to motion or face. Faces are only detected, never recognized, and the camera's frames stay on this device",
+                Icons.Default.Visibility, key = "look_to_talk",
+                get = { c.lookToTalk }, set = { c.lookToTalk = it }),
+            ConfigItem.FloatValue(CAMERA, "Look to talk threshold",
+                "The wake word threshold while someone looks at this device, on the same scale as the detection threshold. Only ever lowers it",
+                Icons.Default.Tune, key = "look_to_talk_threshold",
+                min = APPConfig.MIN_LOOK_TO_TALK_THRESHOLD * 10, max = 10f, step = 0.5f,
+                get = { c.lookToTalkThreshold * 10 }, set = { c.lookToTalkThreshold = it / 10f })
+                .enabledWhen { c.lookToTalk },
+            ConfigItem.Toggle(CAMERA, "Wake on approach",
+                "Switch the screen on when the camera sees a face or someone coming up close, and keep it on while they're there. The usual screen timeout dims it once nobody is seen. Home Assistant gets a 'presence_detected' sensor. Works only while camera motion detection is set to motion or face",
+                Icons.Default.Person, key = "wake_on_approach",
+                get = { c.wakeOnApproach }, set = { c.wakeOnApproach = it }),
+            ConfigItem.Toggle(CAMERA, "Reply volume by distance",
+                "Play the assistant's spoken reply louder when you're far from this device and softer when you're close, judged by the size of your face. Only the reply changes, never a device volume, and it's never louder from 9 PM to 7 AM or above full volume. Works only while camera motion detection is set to motion or face",
+                Icons.Default.GraphicEq, key = "reply_volume_by_distance",
+                get = { c.replyVolumeByDistance }, set = { c.replyVolumeByDistance = it }),
+            ConfigItem.IntValue(CAMERA, "Reply volume range",
+                "How much the reply's volume may change either way, in percent of its usual volume",
+                Icons.Default.Tune, key = "reply_volume_range",
+                min = 0, max = APPConfig.MAX_REPLY_VOLUME_RANGE, step = 5, unit = "%",
+                get = { c.replyVolumeRange }, set = { c.replyVolumeRange = it })
+                .enabledWhen { c.replyVolumeByDistance },
         )
     )
 }

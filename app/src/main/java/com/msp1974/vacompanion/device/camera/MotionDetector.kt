@@ -1,5 +1,7 @@
 package com.msp1974.vacompanion.device.camera
 
+import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import com.msp1974.vacompanion.device.MotionDetectionEngine
@@ -22,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -46,6 +49,10 @@ class MotionDetector(
         private const val WAVE_MAX_FRAME_GAP_NS = 400_000_000L
         // How often the "Wave stats" line is logged.
         private const val WAVE_STATS_INTERVAL_NS = 10_000_000_000L
+        // In motion mode, how often faces are looked for when a presence feature ("look to talk",
+        // "wake on approach", "reply volume by distance") is on. Face mode looks on every frame
+        // it analyses anyway.
+        private const val PRESENCE_FRAME_INTERVAL_NS = 333_000_000L
     }
 
     private val job = SupervisorJob()
@@ -79,14 +86,26 @@ class MotionDetector(
     private var waveStatsFrames = 0
     private var waveStatsCompared = 0
 
+    // Presence features, fed with face sizes and motion areas only. Frames are never kept or sent.
+    private val presence = PresenceMonitor(config)
+    private var presenceFrameTimestampNs = 0L
+    // A face check is running in motion mode; frames that come meanwhile are not checked.
+    private val presenceCheckBusy = AtomicBoolean(false)
+
     init {
         config.eventBroadcaster.addListener(this)
+        // Face mode finds faces for motion detection already; presence uses the same results.
+        motionEngine.onFaces = { faces ->
+            if (presence.wanted) presence.onFaces(SystemClock.elapsedRealtime(), faces)
+        }
         scope.launch {
             motionFlow.collect { result ->
                 if (config.motionDetectionMode == "face") {
                     handleFaceDetection(result.hasMotion)
                 } else {
                     handleStandardMotion(result.hasMotion)
+                    val largestArea = result.boundingBoxes.maxOfOrNull { it.width() * it.height() } ?: 0f
+                    presence.onMotion(SystemClock.elapsedRealtime(), largestArea)
                 }
                 config.eventBroadcaster.notifyEvent(Event("motionBoxes", "", result))
             }
@@ -115,6 +134,8 @@ class MotionDetector(
         lastDetection = 0
         motionEngine.reset()
         resetWave()
+        presence.stop(SystemClock.elapsedRealtime())
+        presenceFrameTimestampNs = 0L
         config.eventBroadcaster.notifyEvent(Event("motion", oldValue = false, newValue = false))
         Timber.i("MotionDetector: stopped")
     }
@@ -141,6 +162,13 @@ class MotionDetector(
             } catch (e: Exception) {
                 Timber.e("MotionDetector: wave check failed: $e")
             }
+        }
+        // Also before the frame rate limit: the presence features time things on every frame.
+        try {
+            presence.onFrame(SystemClock.elapsedRealtime())
+            if (settleDelayJob?.isActive != true) checkForFaces(image, timestampNs)
+        } catch (e: Exception) {
+            Timber.e("MotionDetector: presence check failed: $e")
         }
         if (nextAnalysisTimestampNs == 0L) {
             nextAnalysisTimestampNs = timestampNs
@@ -252,6 +280,66 @@ class MotionDetector(
     }
 
     /**
+     * In motion mode, looks for faces a few times a second for the presence features: copies the
+     * frame's brightness into a small greyscale bitmap (it is 320x240 already) and has ML Kit find
+     * the faces on it in the background. The bitmap lives only in memory until the check is done;
+     * only face sizes and turns are passed on. Face mode needs none of this: it finds faces anyway.
+     */
+    private fun checkForFaces(image: ImageProxy, timestampNs: Long) {
+        if (config.motionDetectionMode == "face" || !presence.wanted) return
+        if (timestampNs - presenceFrameTimestampNs < PRESENCE_FRAME_INTERVAL_NS) return
+        if (!presenceCheckBusy.compareAndSet(false, true)) return
+        presenceFrameTimestampNs = timestampNs
+        val bitmap = try {
+            lumaBitmap(image)
+        } catch (e: Exception) {
+            presenceCheckBusy.set(false)
+            throw e
+        }
+        val rotation = image.imageInfo.rotationDegrees
+        scope.launch {
+            try {
+                val started = SystemClock.elapsedRealtime()
+                val faces = motionEngine.detectFaces(bitmap, rotation)
+                val now = SystemClock.elapsedRealtime()
+                presence.onFaces(now, faces, now - started)
+            } catch (e: Exception) {
+                Timber.e("MotionDetector: face check failed: $e")
+            } finally {
+                bitmap.recycle()
+                presenceCheckBusy.set(false)
+            }
+        }
+    }
+
+    /**
+     * The frame's brightness as a greyscale bitmap, with its shape put right for a camera whose
+     * frames are squeezed (see [CameraOrientation.isFrameSqueezed]): a face stretched that far is
+     * hard to find, and its size would be wrong.
+     */
+    private fun lumaBitmap(image: ImageProxy): Bitmap {
+        val width = image.width
+        val height = image.height
+        val plane = image.planes[0]
+        val buffer = plane.buffer
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
+        val pixels = IntArray(width * height)
+        for (row in 0 until height) {
+            val rowStart = row * rowStride
+            for (col in 0 until width) {
+                val luma = buffer.get(rowStart + col * pixelStride).toInt() and 0xFF
+                pixels[row * width + col] = (0xFF shl 24) or (luma shl 16) or (luma shl 8) or luma
+            }
+        }
+        val frame = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+        if (!cameraController.frameIsSqueezed) return frame
+        // The picture is height:width, so it is as tall as the frame and (height / width) as wide.
+        val trueWidth = (height.toLong() * height / width).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(frame, trueWidth, height, true).also { if (it !== frame) frame.recycle() }
+    }
+
+    /**
      * Every 10 s, logs what the wave check saw: the frame rate the analyzer actually gets, how
      * many frames had a changed area inside the window, the largest area and swing, the most
      * reversals at once and how often too much changed. At info level while something is playing
@@ -355,6 +443,8 @@ class MotionDetector(
 
     fun release() {
         config.eventBroadcaster.removeListener(this)
+        motionEngine.onFaces = null
+        presence.stop(SystemClock.elapsedRealtime())
         if (isRunning) cameraController.detachAnalyzer()
         motionEngine.close()
         job.cancel()

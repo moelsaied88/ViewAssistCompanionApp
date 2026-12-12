@@ -112,6 +112,8 @@ class MainActivity : AppCompatActivity(), EventListener, ComponentCallbacks2 {
     private var screenDelayJob: Job? = null
     private var lastScreenStateEvent: Long = 0
     private var motionDetected: Boolean = false
+    // Someone is in front of the camera ("wake on approach").
+    private var presenceDetected: Boolean = false
     private val snackbarHostState = SnackbarHostState()
 
     companion object {
@@ -705,6 +707,7 @@ class MainActivity : AppCompatActivity(), EventListener, ComponentCallbacks2 {
                 "deviceBump" -> if (config.screenOnBump) applyScreenMode(ScreenOnMode.ON)
                 "proximity" -> if (config.screenOnProximity && event.newValue as Float == 0f) applyScreenMode(ScreenOnMode.ON)
                 "motion" -> onMotion(event.newValue as Boolean)
+                "cameraPresence" -> onPresence(event.newValue as Boolean)
                 "showToastMessage" -> Toast.makeText(
                     this,
                     event.newValue as String,
@@ -754,9 +757,27 @@ class MainActivity : AppCompatActivity(), EventListener, ComponentCallbacks2 {
             }
             if (!config.screenAlwaysOn) screen.setScreenAlwaysOn(window, true)
         } else {
-            if (!config.screenAlwaysOn) screen.setScreenAlwaysOn(window, false)
+            // Kept on while someone is still in front of the camera.
+            if (!config.screenAlwaysOn && !presenceDetected) screen.setScreenAlwaysOn(window, false)
         }
         motionDetected = isDetected
+    }
+
+    /**
+     * "Wake on approach": someone came up to the device (a face, or someone moving up close) or is
+     * no longer seen. The screen comes on at its usual brightness and stays on while they are
+     * there; once they are gone, the usual screen timeout dims it.
+     */
+    fun onPresence(isPresent: Boolean) {
+        if (isPresent && !presenceDetected) {
+            if (config.wakeOnApproach && currentScreenMode() != ScreenOnMode.ON) {
+                applyScreenMode(ScreenOnMode.ON)
+            }
+            if (!config.screenAlwaysOn) screen.setScreenAlwaysOn(window, true)
+        } else if (!isPresent) {
+            if (!config.screenAlwaysOn && !motionDetected) screen.setScreenAlwaysOn(window, false)
+        }
+        presenceDetected = isPresent
     }
 
     fun setDarkMode(isDark: Boolean) {

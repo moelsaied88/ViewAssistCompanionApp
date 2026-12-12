@@ -153,7 +153,7 @@ open class WakeWordEngine(
                             val detectInfo = WakeWordEngineProvider.WakeWordDetection(
                                 it.detection.wakeWordId,
                                 it.detection.wakeWord,
-                                it.detection.score >= config.wakeWordThreshold,
+                                it.detection.score >= config.detectionThreshold,
                                 it.detection.score.round(2)
                             )
                             emit(WakeWordEngineProvider.AudioResult.WakeDetected(detectInfo))

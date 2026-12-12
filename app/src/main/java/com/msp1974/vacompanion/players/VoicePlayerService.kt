@@ -8,6 +8,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.audiofx.LoudnessEnhancer
 import android.os.IBinder
 import android.os.SystemClock
 import androidx.media3.common.util.UnstableApi
@@ -15,12 +16,17 @@ import com.msp1974.vacompanion.audio.AudioOutputRouter
 import com.msp1974.vacompanion.audio.EchoReference
 import com.msp1974.vacompanion.audio.PlaybackLead
 import com.msp1974.vacompanion.device.DeviceManager
+import com.msp1974.vacompanion.device.FacePresence
+import com.msp1974.vacompanion.device.ReplyVolume
 import com.msp1974.vacompanion.utils.Event
 import com.msp1974.vacompanion.utils.EventListener
 import dagger.hilt.android.AndroidEntryPoint
 import timber.log.Timber
 import java.nio.ByteBuffer
+import java.time.LocalTime
 import javax.inject.Inject
+import kotlin.math.log10
+import kotlin.math.roundToInt
 
 
 @UnstableApi
@@ -52,6 +58,8 @@ class VoicePlayerService : Service(), EventListener {
     private var width = DEFAULT_WIDTH
     @Volatile
     private var volume = 1f
+    // Makes the current reply louder than its stream's volume ("reply volume by distance"), or null.
+    private var loudness: LoudnessEnhancer? = null
     // Frames handed to the current track, to know when all of them have been played.
     @Volatile
     private var framesWritten = 0L
@@ -128,6 +136,7 @@ class VoicePlayerService : Service(), EventListener {
         this.width = width
         volume = 1f
         framesWritten = 0L
+        mediaPlayer?.let { applyReplyVolume(it) }
 
         try {
             mediaPlayer?.play()
@@ -203,6 +212,52 @@ class VoicePlayerService : Service(), EventListener {
         }
     }
 
+    /**
+     * "Reply volume by distance": plays this reply louder for someone far from the device and
+     * softer for someone close, judged by the last face the camera saw. Only this reply's track is
+     * changed, never a device volume: softer through the track's own volume, louder through a
+     * loudness enhancer on the track. Never louder than full volume, nor than usual at night.
+     */
+    private fun applyReplyVolume(track: AudioTrack) {
+        if (!config.replyVolumeByDistance) return
+        try {
+            val faceHeight = FacePresence.recentFaceHeight(SystemClock.elapsedRealtime())
+            val distance = faceHeight?.let { ReplyVolume.distanceFromFaceHeight(it) }
+            // Replies play as notifications (see audioAttributes), so this is their volume.
+            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_NOTIFICATION)
+            val level = if (max > 0) audioManager.getStreamVolume(AudioManager.STREAM_NOTIFICATION).toFloat() / max else 0f
+            val choice = ReplyVolume.choose(distance, config.replyVolumeRange / 100f, level, LocalTime.now().hour)
+            if (choice.gain < 1f) {
+                track.setVolume(choice.gain)
+                volume = choice.gain
+            } else if (choice.gain > 1f) {
+                // The echo reference stays at full scale: the enhancer's limiter keeps peaks there.
+                val enhancer = LoudnessEnhancer(track.audioSessionId)
+                try {
+                    enhancer.setTargetGain((2000 * log10(choice.gain)).roundToInt())
+                    enhancer.setEnabled(true)
+                    loudness = enhancer
+                } catch (e: Exception) {
+                    enhancer.release()
+                    throw e
+                }
+            }
+            val seen = if (faceHeight != null && distance != null) {
+                "face %d%% of the height, about %.1f m".format((faceHeight * 100).roundToInt(), distance)
+            } else {
+                "no face seen in the last ${FacePresence.MAX_AGE_MS / 1000} s"
+            }
+            val notes = buildList {
+                if (choice.night && choice.wanted > 1f) add("night, not louder")
+                if (choice.cappedAtFull) add("capped at full volume")
+            }.joinToString(", ").let { if (it.isEmpty()) "" else " ($it)" }
+            Timber.i("ReplyVolume: %s, voice volume %d%%, reply at %d%% of it%s".format(
+                seen, (level * 100).roundToInt(), (choice.gain * 100).roundToInt(), notes))
+        } catch (e: Exception) {
+            Timber.w("ReplyVolume: could not set the reply's volume: $e")
+        }
+    }
+
     // Releases [track], by default the current one. A track that is no longer current (another
     // stop already released it) is left alone so the current one is not released by mistake.
     private fun releaseTrack(track: AudioTrack? = mediaPlayer) {
@@ -210,6 +265,12 @@ class VoicePlayerService : Service(), EventListener {
         isReady = false
         isPlaying = false
         mediaPlayer = null
+        try {
+            loudness?.release()
+        } catch (e: Exception) {
+            Timber.w("Error releasing the reply's loudness enhancer: ${e.message}")
+        }
+        loudness = null
         try {
             track.release()
         } catch (e: Exception) {

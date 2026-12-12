@@ -20,6 +20,7 @@ import com.msp1974.vacompanion.utils.Event
 import com.msp1974.vacompanion.utils.EventNotifier
 import com.msp1974.vacompanion.utils.FirebaseManager
 import com.msp1974.vacompanion.utils.Helpers.Companion.round
+import kotlin.math.roundToInt
 import com.msp1974.vacompanion.utils.Logger
 import com.msp1974.vacompanion.wakeword.AvailableWakeWordsType
 import kotlinx.serialization.json.*
@@ -430,6 +431,75 @@ class APPConfig @Inject constructor(val context: Context) {
             if (old != value) eventBroadcaster.notifyEvent(Event("waveSensitivity", old, value))
         }
 
+    // "Look to talk": while the camera sees someone looking at the device, the wake word threshold
+    // is lowered to [lookToTalkThreshold], and put back 2 s after they were last seen. On by
+    // default; works only while motion or face detection has the camera running. Stored on the
+    // device; read on every camera frame.
+    var lookToTalk: Boolean
+        get() = this.sharedPrefs.getBoolean("look_to_talk", true)
+        set(value) {
+            val old = lookToTalk
+            this.sharedPrefs.edit { putBoolean("look_to_talk", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("lookToTalk", old, value))
+        }
+
+    // The wake word threshold while someone looks at the device (0..1, like [wakeWordThreshold]).
+    // Only ever lowers the threshold: a value above the usual one does nothing.
+    var lookToTalkThreshold: Float
+        get() = this.sharedPrefs.getFloat("look_to_talk_threshold", DEFAULT_LOOK_TO_TALK_THRESHOLD)
+            .coerceIn(MIN_LOOK_TO_TALK_THRESHOLD, 1f)
+        set(value) {
+            val old = lookToTalkThreshold
+            val new = value.coerceIn(MIN_LOOK_TO_TALK_THRESHOLD, 1f)
+            this.sharedPrefs.edit { putFloat("look_to_talk_threshold", new) }
+            if (old != new) eventBroadcaster.notifyEvent(Event("lookToTalkThreshold", old, new))
+        }
+
+    // The lowered threshold "look to talk" has in force now, or null for the usual one. Set by the
+    // camera's analysis, never stored.
+    @Volatile
+    var lookToTalkActiveThreshold: Float? = null
+
+    /** The wake word threshold in force: [wakeWordThreshold], or lower while someone looks at the device. */
+    val detectionThreshold: Float
+        get() {
+            val usual = wakeWordThreshold
+            return lookToTalkActiveThreshold?.let { minOf(it, usual) } ?: usual
+        }
+
+    // "Wake on approach": switch the screen on when the camera sees a face or someone coming up
+    // close, keep it on while they are there, and tell Home Assistant ("presence_detected"). The
+    // usual screen timeout dims it once nobody is seen. On by default; works only while motion or
+    // face detection has the camera running.
+    var wakeOnApproach: Boolean
+        get() = this.sharedPrefs.getBoolean("wake_on_approach", true)
+        set(value) {
+            val old = wakeOnApproach
+            this.sharedPrefs.edit { putBoolean("wake_on_approach", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("wakeOnApproach", old, value))
+        }
+
+    // "Reply volume by distance": play a spoken reply louder for someone far from the device and
+    // softer for someone close (by the size of their face), within [replyVolumeRange]. Only the
+    // reply's own playback changes, never a device volume; never louder at night. On by default.
+    var replyVolumeByDistance: Boolean
+        get() = this.sharedPrefs.getBoolean("reply_volume_by_distance", true)
+        set(value) {
+            val old = replyVolumeByDistance
+            this.sharedPrefs.edit { putBoolean("reply_volume_by_distance", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("replyVolumeByDistance", old, value))
+        }
+
+    // How much a reply's volume may change either way, in percent of its usual volume (0..50).
+    var replyVolumeRange: Int
+        get() = this.sharedPrefs.getInt("reply_volume_range", DEFAULT_REPLY_VOLUME_RANGE).coerceIn(0, MAX_REPLY_VOLUME_RANGE)
+        set(value) {
+            val old = replyVolumeRange
+            val new = value.coerceIn(0, MAX_REPLY_VOLUME_RANGE)
+            this.sharedPrefs.edit { putInt("reply_volume_range", new) }
+            if (old != new) eventBroadcaster.notifyEvent(Event("replyVolumeRange", old, new))
+        }
+
     var enableMotionDetection: Boolean by Delegates.observable(false) { property, oldValue, newValue ->
         onValueChangedListener(property, oldValue, newValue)
     }
@@ -735,6 +805,14 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["barge_in"]?.jsonPrimitive?.booleanOrNull?.let { bargeIn = it }
         settings["barge_in_margin"]?.jsonPrimitive?.floatOrNull?.let { bargeInMargin = it.round(2) }
         settings["use_both_mics"]?.jsonPrimitive?.booleanOrNull?.let { useBothMics = it }
+        settings["look_to_talk"]?.jsonPrimitive?.booleanOrNull?.let { lookToTalk = it }
+        // In tenths like wake_word_threshold (6.5 = 0.65); a value of 1 or less is taken as is.
+        settings["look_to_talk_threshold"]?.jsonPrimitive?.floatOrNull?.let {
+            lookToTalkThreshold = ((if (it > 1f) it / 10 else it) * 100).roundToInt() / 100f
+        }
+        settings["wake_on_approach"]?.jsonPrimitive?.booleanOrNull?.let { wakeOnApproach = it }
+        settings["reply_volume_by_distance"]?.jsonPrimitive?.booleanOrNull?.let { replyVolumeByDistance = it }
+        settings["reply_volume_range"]?.jsonPrimitive?.floatOrNull?.let { replyVolumeRange = it.roundToInt() }
         settings["send_wake_word_audio"]?.jsonPrimitive?.booleanOrNull?.let { sendWakeWordAudio = it }
         settings["mic_min_level"]?.jsonPrimitive?.intOrNull?.let { micMinLevel = it }
         settings["quick_actions"]?.jsonPrimitive?.booleanOrNull?.let { enableQuickActions = it }
@@ -823,6 +901,10 @@ class APPConfig @Inject constructor(val context: Context) {
         const val DEFAULT_ALARM_SOUND = "alarm_sound"
         const val DEFAULT_WAKE_WORD_THRESHOLD = 0.6f
         const val MAX_BARGE_IN_MARGIN = 0.15f
+        const val DEFAULT_LOOK_TO_TALK_THRESHOLD = 0.65f
+        const val MIN_LOOK_TO_TALK_THRESHOLD = 0.3f
+        const val DEFAULT_REPLY_VOLUME_RANGE = 25
+        const val MAX_REPLY_VOLUME_RANGE = 50
         const val DEFAULT_NOTIFICATION_VOLUME = 10
         const val DEFAULT_MUSIC_VOLUME = 10
         const val DEFAULT_ALARM_VOLUME = 10

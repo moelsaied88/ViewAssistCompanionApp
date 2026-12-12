@@ -205,6 +205,18 @@ class SatelliteCustomEventHandler(
                     }
                 )
             }
+            // "Wake on approach": someone is in front of the camera (a face, or someone coming up
+            // close), reported like motion, as a sensor.
+            "cameraPresence" -> {
+                val value = event.newValue as? Boolean ?: false
+                satellite.sendStatus(
+                    buildJsonObject {
+                        putJsonObject("sensors", {
+                            put("presence_detected", value)
+                        })
+                    }
+                )
+            }
             "lastActivity" -> {
                 satellite.sendStatus(
                     buildJsonObject {

@@ -18,6 +18,12 @@ enum class MotionDetectionMode {
     FACE_DETECTION
 }
 
+/**
+ * One face the camera saw, as numbers only: its height as a share of the upright picture's height
+ * and how far it is turned to the side (degrees; 0 = facing the camera). No picture, no identity.
+ */
+data class FaceSample(val height: Float, val yawDegrees: Float)
+
 data class MotionResult(
     val hasMotion: Boolean,
     val boundingBoxes: List<RectF>,
@@ -33,6 +39,8 @@ class MotionDetectionEngine(
 ) {
     companion object {
         const val MOTION_INTERVAL_TIMEOUT = 5000
+        // The smallest face looked for, as a share of the picture's width.
+        private const val MIN_FACE_SIZE = 0.07f
         init {
             suppressMLKitSpam()
         }
@@ -67,12 +75,38 @@ class MotionDetectionEngine(
             faceDetector = FaceDetection.getClient(
                 FaceDetectorOptions.Builder()
                     .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                    // The analysis frames are small (320x240), so the default (faces at least a
+                    // tenth of the picture wide) misses anyone much more than a metre away.
+                    .setMinFaceSize(MIN_FACE_SIZE)
                     .build()
             )
         }
         return faceDetector!!
     }
     
+    /**
+     * Told the faces found in every frame face detection looks at (none: an empty list), as
+     * numbers only. Set by the camera's presence features ("look to talk" and the like).
+     */
+    @Volatile var onFaces: ((List<FaceSample>) -> Unit)? = null
+
+    /**
+     * Finds the faces in [image], which stands upright once turned by [rotation] degrees, as
+     * numbers only. Used for presence when motion detection itself doesn't look for faces.
+     */
+    suspend fun detectFaces(image: Bitmap, rotation: Int): List<FaceSample> {
+        val inputImage = InputImage.fromBitmap(image, rotation)
+        val faces = getFaceDetector().process(inputImage).await()
+        return faceSamples(faces, inputImage, rotation)
+    }
+
+    private fun faceSamples(faces: List<com.google.mlkit.vision.face.Face>, inputImage: InputImage, rotation: Int): List<FaceSample> {
+        // The boxes are in the upright picture, whose height is the image's width on a quarter turn.
+        val uprightHeight = (if (rotation % 180 != 0) inputImage.width else inputImage.height).toFloat()
+        if (uprightHeight <= 0f) return emptyList()
+        return faces.map { FaceSample(it.boundingBox.height() / uprightHeight, it.headEulerAngleY) }
+    }
+
     private val _motionFlow = MutableSharedFlow<MotionResult>(replay = 0)
     val motionFlow = _motionFlow.asSharedFlow()
 
@@ -134,6 +168,13 @@ class MotionDetectionEngine(
             
             try {
                 val faces = getFaceDetector().process(inputImage).await()
+                onFaces?.let { listener ->
+                    try {
+                        listener(faceSamples(faces, inputImage, rotation))
+                    } catch (e: Exception) {
+                        Timber.e("Face presence update failed: $e")
+                    }
+                }
                 
                 // ML Kit bounding boxes are in the coordinate system of the InputImage.
                 // We normalize these to the UPRIGHT coordinate system first.
