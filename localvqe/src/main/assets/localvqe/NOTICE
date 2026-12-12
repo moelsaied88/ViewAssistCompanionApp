@@ -1,0 +1,39 @@
+Neural echo canceller: LocalVQE GTCRN-AEC
+
+localvqe-pi-aec-v1-49k-f32.gguf is the "compact line" echo-only model
+(GTCRN-AEC, about 49K parameters, with LocalVQE's DAF adaptive-filter
+front-end embedded) published by the LocalVQE project:
+
+  https://github.com/localai-org/LocalVQE
+  https://huggingface.co/LocalAI-io/LocalVQE
+
+Copyright 2024-2026 Richard Sherwood Palethorpe and the LocalVQE contributors.
+Licensed under the Apache License, Version 2.0 (see LICENSE in this folder).
+The file is bundled unmodified (SHA-256
+b80b75b9038d0d28079a84afe7d4f0b8f6404f723af4633c05ed4f96fb30b7b8).
+
+The model and the inference engine built into this app's native library
+(LocalVQE's C++ engine, fetched at build time from the repository above and
+compiled unmodified apart from LocalVQE's own ggml patch) are LocalVQE's work.
+
+GTCRN-AEC is based on GTCRN:
+  Xiaobin Rong, Tianchi Sun, Xu Zhang, Yuxiang Hu, Changbao Zhu and Jing Lu,
+  "GTCRN: A Speech Enhancement Model Requiring Ultralow Computational
+  Resources", ICASSP 2024. https://github.com/Xiaobin-Rong/gtcrn
+
+LocalVQE is a streaming derivative of DeepVQE:
+  Evgenii Indenbom, Nicolae-Catalin Beltran, Mykola Chernov and Robert Aichner,
+  "DeepVQE: Real Time Deep Voice Quality Enhancement for Joint Acoustic Echo
+  Cancellation, Noise Suppression and Dereverberation", Interspeech 2023.
+
+The weights were trained on the ICASSP 2023 DNS Challenge data (Microsoft,
+CC BY 4.0) and fine-tuned on the ICASSP 2022/2023 AEC Challenge data.
+
+The engine runs on ggml (https://github.com/ggml-org/ggml),
+Copyright (c) 2023-2026 The ggml authors, MIT License (see LICENSE-ggml).
+
+How this app uses it (16 kHz, 10 ms frames, reference alignment, when it runs
+and when it falls back to WebRTC's AEC3) was written for this app. It follows
+the general approach described in the documentation of Kiosk Satellite
+(https://github.com/jxlarrea/kiosk-satellite); no Kiosk Satellite code is
+included.

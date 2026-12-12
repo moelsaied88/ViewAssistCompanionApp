@@ -123,6 +123,7 @@ dependencies {
     implementation(project(":microfeatures"))
     implementation(project(":webrtc-apm"))
     implementation(project(":sendspin"))
+    implementation(project(":localvqe"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

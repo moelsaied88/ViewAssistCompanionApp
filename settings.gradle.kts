@@ -26,4 +26,4 @@ include(":app")
 include(":microfeatures")
 include(":webrtc-apm")
 include(":sendspin")
- 
+ include(":localvqe")
