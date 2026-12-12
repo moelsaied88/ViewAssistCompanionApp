@@ -8,6 +8,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.media.ImageReader
 import android.os.Handler
@@ -62,6 +63,8 @@ class Camera2DirectSource(
     // and must not tear down the current one.
     @Volatile private var generation = 0
     private val completedFrames = AtomicInteger(0)
+    // Whether this session's granted frame rate range has been logged (camera thread only).
+    private var fpsRangeLogged = false
     private var framesFlowing = false
 
     var onOpened: (() -> Unit)? = null
@@ -185,6 +188,7 @@ class Camera2DirectSource(
                     captureSession = session
                     try {
                         completedFrames.set(0)
+                        fpsRangeLogged = false
                         framesFlowing = false
                         session.setRepeatingRequest(request.build(), object : CameraCaptureSession.CaptureCallback() {
                             override fun onCaptureCompleted(
@@ -193,6 +197,13 @@ class Camera2DirectSource(
                                 result: TotalCaptureResult,
                             ) {
                                 completedFrames.incrementAndGet()
+                                if (!fpsRangeLogged) {
+                                    fpsRangeLogged = true
+                                    Timber.i(
+                                        "Camera2DirectSource: frame rate range granted " +
+                                            "${result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE) ?: "not reported"}"
+                                    )
+                                }
                             }
                         }, handler)
                         running = true
@@ -233,10 +244,16 @@ class Camera2DirectSource(
         try {
             val fps = targetFps
             if (fps != null) {
-                characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                val available = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                val chosen = available
                     ?.filter { fps in it.lower..it.upper }
                     ?.minByOrNull { (it.upper - fps) + (fps - it.lower) }
-                    ?.let { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+                chosen?.let { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+                // What the camera actually runs at is logged from the first capture result.
+                Timber.i(
+                    "Camera2DirectSource: frame rate requested $fps fps, asking for range ${chosen ?: "none (camera default)"} " +
+                        "of ${available?.joinToString() ?: "unknown"}"
+                )
             }
             if (boostExposure) {
                 val upper = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)?.upper ?: 0
