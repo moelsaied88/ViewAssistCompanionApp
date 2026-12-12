@@ -5,6 +5,7 @@ import android.media.AudioManager
 import com.msp1974.vacompanion.device.DeviceManager
 import com.msp1974.vacompanion.device.VolumeManager
 import com.msp1974.vacompanion.device.WaveDetection
+import com.msp1974.vacompanion.device.WaveDetector
 import com.msp1974.vacompanion.players.MusicPlayerService
 import com.msp1974.vacompanion.utils.Event
 import com.msp1974.vacompanion.utils.EventListener
@@ -80,11 +81,16 @@ class SatelliteCustomEventHandler(
         volumeManager.setVolume(AudioManager.STREAM_ALARM, config.alarmVolume)
     }
 
+    // When the last idle wave went to Home Assistant, so one wave sends one event.
+    private var lastIdleWaveMs = Long.MIN_VALUE
+
     /**
      * A hand wave in front of the camera ("wave to stop"). Stops the assistant's reply if there is
-     * one, otherwise pauses this device's music, and tells Home Assistant which it did. With
-     * nothing to stop, the wave is ignored. One wave stops one thing: the reply comes first, as
-     * the music is ducked under it anyway.
+     * one, otherwise pauses this device's music, and tells Home Assistant which it did. One wave
+     * stops one thing: the reply comes first, as the music is ducked under it anyway.
+     *
+     * With nothing to stop, the wave goes to Home Assistant as the idle wave gesture instead (see
+     * [IDLE_WAVE_GESTURE]), for automations such as moving on to a recipe's next step.
      */
     private suspend fun handleWave(wave: WaveDetection) {
         val detected = "Wave: detected (reversals=${wave.reversals}, area=${(wave.area * 100).roundToInt()}%)"
@@ -107,10 +113,38 @@ class SatelliteCustomEventHandler(
             config.eventBroadcaster.notifyEvent(Event("sendspinCommand", "", "pause"))
             "stopped_music"
         } else {
-            Timber.d("$detected, nothing playing, ignored")
+            sendIdleWave(detected)
             return
         }
         satellite.sendCustomEvent("wave", buildJsonObject { put("action", action) })
+    }
+
+    /**
+     * Sends a wave made while nothing plays to Home Assistant as a gesture, the same way a touch
+     * swipe is sent. The wave detector already waits [WaveDetector.COOLDOWN_MS] after a wave; this
+     * waits as long again, so a wave reported twice still sends one event.
+     */
+    private fun sendIdleWave(detected: String) {
+        val now = System.currentTimeMillis()
+        if (lastIdleWaveMs != Long.MIN_VALUE && now - lastIdleWaveMs < WaveDetector.COOLDOWN_MS) {
+            Timber.d("$detected, nothing playing, idle wave already sent")
+            return
+        }
+        lastIdleWaveMs = now
+        Timber.i("$detected, nothing playing, sent idle wave")
+        sendGesture(IDLE_WAVE_GESTURE, IDLE_WAVE_TOUCH_POINTS, 0f, 0f)
+    }
+
+    /** A gesture for Home Assistant's gesture event entity: its name and how many fingers made it. */
+    private fun sendGesture(gesture: String, touchPoints: Int, x: Float, y: Float) {
+        satellite.sendCustomEvent("gesture",
+            buildJsonObject {
+                put("gesture", gesture)
+                put("touch_points", touchPoints)
+                put("x", x)
+                put("y", y)
+            }
+        )
     }
 
     override fun onEventTriggered(event: Event) {
@@ -254,14 +288,7 @@ class SatelliteCustomEventHandler(
             "gesture" -> {
                 val data = event.newValue as? WebViewGestureDetector.GestureEvent
                 if (data != null) {
-                    satellite.sendCustomEvent("gesture",
-                        buildJsonObject {
-                            put("gesture", data.direction.toString().lowercase()  )
-                            put("touch_points", data.pointers)
-                            put("x", data.startX)
-                            put("y", data.startX)
-                        }
-                    )
+                    sendGesture(data.direction.toString().lowercase(), data.pointers, data.startX, data.startX)
                 }
             }
             "wave" -> {
@@ -284,5 +311,17 @@ class SatelliteCustomEventHandler(
         if (consumed) {
             Timber.d("Event: ${event.eventName} - ${event.newValue}")
         }
+    }
+
+    companion object {
+        /**
+         * The agreed "idle wave" code: a hand wave in front of the camera while nothing is
+         * playing. Home Assistant's gesture event entity only takes gesture names from a fixed list
+         * (left, right, up, down and their two-way combinations) with 1 to 3 touch points, so the
+         * wave borrows a combination no swipe here makes: "left_up" with 3 touch points, which
+         * reaches Home Assistant as the event type "left_up_3".
+         */
+        const val IDLE_WAVE_GESTURE = "left_up"
+        const val IDLE_WAVE_TOUCH_POINTS = 3
     }
 }
