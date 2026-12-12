@@ -270,6 +270,18 @@ class APPConfig @Inject constructor(val context: Context) {
             if (old != value) eventBroadcaster.notifyEvent(Event("bargeIn", old, value))
         }
 
+    // How much higher than the detection threshold the wake word's score must be to interrupt a
+    // reply (barge-in), from 0.00 to [MAX_BARGE_IN_MARGIN]. 0 by default: the usual threshold. Raise
+    // it if the reply's own voice sets barge-in off. Stored on the device; read at each detection.
+    var bargeInMargin: Float
+        get() = this.sharedPrefs.getFloat("barge_in_margin", 0f).coerceIn(0f, MAX_BARGE_IN_MARGIN)
+        set(value) {
+            val old = bargeInMargin
+            val new = value.coerceIn(0f, MAX_BARGE_IN_MARGIN)
+            this.sharedPrefs.edit { putFloat("barge_in_margin", new) }
+            if (old != new) eventBroadcaster.notifyEvent(Event("bargeInMargin", old, new))
+        }
+
     // Record both built-in microphones (2 channels) and combine them to mono. Only does anything on
     // a device whose built-in microphone records 2 channels. On by default. Stored on the device; a
     // change restarts the microphone.
@@ -695,6 +707,7 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["continue_conversation"]?.jsonPrimitive?.booleanOrNull?.let { continueConversation = it }
         settings["suppress_wake_sound"]?.jsonPrimitive?.booleanOrNull?.let { suppressWakeSound = it }
         settings["barge_in"]?.jsonPrimitive?.booleanOrNull?.let { bargeIn = it }
+        settings["barge_in_margin"]?.jsonPrimitive?.floatOrNull?.let { bargeInMargin = it.round(2) }
         settings["use_both_mics"]?.jsonPrimitive?.booleanOrNull?.let { useBothMics = it }
         settings["send_wake_word_audio"]?.jsonPrimitive?.booleanOrNull?.let { sendWakeWordAudio = it }
         settings["mic_min_level"]?.jsonPrimitive?.intOrNull?.let { micMinLevel = it }
@@ -783,6 +796,7 @@ class APPConfig @Inject constructor(val context: Context) {
         const val DEFAULT_WAKE_WORD_SOUND = "none"
         const val DEFAULT_ALARM_SOUND = "alarm_sound"
         const val DEFAULT_WAKE_WORD_THRESHOLD = 0.6f
+        const val MAX_BARGE_IN_MARGIN = 0.15f
         const val DEFAULT_NOTIFICATION_VOLUME = 10
         const val DEFAULT_MUSIC_VOLUME = 10
         const val DEFAULT_ALARM_VOLUME = 10

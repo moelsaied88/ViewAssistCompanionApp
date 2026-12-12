@@ -117,8 +117,10 @@ On each device that hears it (`Satellite.onWakeWordDetected` / `handleWakeWordDe
    1.5 s) for the old pipeline to finish and its voice player to go, so its unduck can't land after
    the new duck, then calls `handleWakeWordDetection` with `contest = false`: its own interruption
    report has already won the decision, and a second report would be told it lost. While the reply
-   plays the wake word threshold is 0.1 higher, so the reply's own voice (mostly removed by echo
-   cancellation) is less likely to trigger it. Log keyword `BargeIn`.
+   plays, the wake word threshold is raised by `barge_in_margin` ("Interrupt sensitivity margin",
+   0.00 to 0.15, default 0.00), which can be raised if the reply's own voice triggers it. Scores
+   within 0.15 of the threshold during a reply are logged once a second at most. Log keyword
+   `BargeIn`.
 
 **Otherwise** this device is a candidate:
 

@@ -5,6 +5,7 @@ import androidx.compose.material.icons.filled.*
 import com.msp1974.vacompanion.audio.MicGate
 import com.msp1974.vacompanion.settings.APPConfig
 import com.msp1974.vacompanion.ui.VAViewModel
+import kotlin.math.roundToInt
 
 private const val VOICE = "Voice assistant"
 private const val CAMERA = "Camera"
@@ -26,6 +27,11 @@ fun experimentalConfig(vm: VAViewModel): ConfigSection {
                 "Say the wake word while the assistant is answering to stop the answer and start a new request. Off, the wake word only stops the answer",
                 Icons.Default.PanTool, key = "barge_in",
                 get = { c.bargeIn }, set = { c.bargeIn = it }),
+            ConfigItem.IntValue(VOICE, "Interrupt sensitivity margin",
+                "How much surer the device must be of the wake word to interrupt an answer than to start a request, in hundredths: 5 means a score 0.05 above the detection threshold. Raise it if the assistant's own voice interrupts its answers",
+                Icons.Default.Tune, key = "barge_in_margin",
+                min = 0, max = (APPConfig.MAX_BARGE_IN_MARGIN * 100).roundToInt(),
+                get = { (c.bargeInMargin * 100).roundToInt() }, set = { c.bargeInMargin = it / 100f }),
             ConfigItem.Toggle(VOICE, "Use both microphones",
                 "Record from both of this device's built-in microphones and combine them, favoring the one that hears you better. Does nothing on a device with a single built-in microphone",
                 Icons.Default.SettingsVoice, key = "use_both_mics",

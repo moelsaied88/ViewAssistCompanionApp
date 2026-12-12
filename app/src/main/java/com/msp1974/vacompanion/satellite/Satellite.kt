@@ -452,7 +452,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             "Experimental settings: wake word arbitration=${config.wakeWordArbitrationEnabled}, " +
                 "ducking scope=${config.duckScope}, " +
                 "suppress wake sound=${config.suppressWakeSound}, echo cancellation=${config.echoCancellation}, " +
-                "interrupt with wake word=${config.bargeIn}, both microphones=${config.useBothMics}, minimum mic level=${config.micMinLevel} dB, level calibration=${"%+.1f".format(config.wakeLevelOffsetDb)} dB"
+                "interrupt with wake word=${config.bargeIn} (margin ${"%.2f".format(config.bargeInMargin)}), both microphones=${config.useBothMics}, minimum mic level=${config.micMinLevel} dB, level calibration=${"%+.1f".format(config.wakeLevelOffsetDb)} dB"
         )
         Timber.d("Starting Wake Word Detection")
         sendDiagnostics(0f, 0f)
@@ -495,8 +495,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     sendDiagnostics(level, lastDetectionLevel)
                 }
 
-                override fun wakeWordThresholdBoost(): Float =
-                    if (config.bargeIn && isSpeakingReply()) BARGE_IN_THRESHOLD_BOOST else 0f
+                override fun bargeInMargin(): Float? =
+                    if (config.bargeIn && isSpeakingReply()) config.bargeInMargin else null
 
             }.also {
                 Timber.d("Starting Wake Word Detection")
@@ -1287,9 +1287,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         private const val MAX_WAKE_WORD_ENGINE_RESTART_ATTEMPTS = 3
         private const val WAKE_WORD_ENGINE_RESTART_DELAY_MS = 2000L
 
-        // Barge-in: how much the wake word threshold is raised while the reply plays, and the
-        // longest it waits for the old reply to stop before starting the new request.
-        private const val BARGE_IN_THRESHOLD_BOOST = 0.1f
+        // Barge-in: the longest it waits for the old reply to stop before starting the new request.
         private const val BARGE_IN_SETTLE_MS = 1500L
     }
 }

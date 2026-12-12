@@ -43,10 +43,10 @@ interface IWakeWordHandler {
 
     fun onDiagnostics(level: Float, lastDetectionLevel: Float)
 
-    // Added to the wake word threshold for the detection being judged. Barge-in raises it a
-    // little while the assistant's reply is playing, so the reply's own voice (mostly taken out by
-    // echo cancellation) is less likely to wake the device.
-    fun wakeWordThresholdBoost(): Float = 0f
+    // While barge-in is listening over the assistant's reply: how much is added to the wake word
+    // threshold then (the "Interrupt sensitivity margin" setting, 0 by default), so the reply's
+    // own voice can be kept from waking the device. Null when no reply is playing or barge-in is off.
+    fun bargeInMargin(): Float? = null
 
     // Called when the wake word engine's audio/detection loop ends on its own (an uncancelled
     // exception), as opposed to being stopped deliberately via stop(). The caller decides
@@ -70,6 +70,11 @@ abstract class SatelliteWakeWorkHandler(
 
         // A raised (barge-in) threshold never goes above this, so a detection stays possible.
         private const val MAX_BOOSTED_THRESHOLD = 0.99f
+
+        // During a reply, wake word scores this far below the threshold or closer are logged (at
+        // most once per [BARGE_IN_LOG_INTERVAL_MS]), to tune the barge-in margin by.
+        private const val BARGE_IN_LOG_BELOW = 0.15f
+        private const val BARGE_IN_LOG_INTERVAL_MS = 1000L
     }
 
     val config = deviceManager.config
@@ -201,15 +206,17 @@ abstract class SatelliteWakeWorkHandler(
                             holdLastDetectionLevel(it.detection.score)
                             // REARM-FILTER: the rest of a word that has already been detected is not a new detection.
                             val wakeWordId = it.detection.wakeWordId
-                            // The threshold in force: higher while barge-in is listening over a reply.
-                            val boost = wakeWordThresholdBoost()
-                            val threshold = if (boost > 0f) (config.wakeWordThreshold + boost).coerceAtMost(MAX_BOOSTED_THRESHOLD) else config.wakeWordThreshold
+                            // The threshold in force: raised by the barge-in margin while a reply plays.
+                            val margin = bargeInMargin()
+                            val threshold = if (margin != null && margin > 0f) (config.wakeWordThreshold + margin).coerceAtMost(MAX_BOOSTED_THRESHOLD) else config.wakeWordThreshold
                             val detected = it.detection.detected && it.detection.score >= threshold
-                            if (it.detection.detected && !detected) {
+                            if (margin != null && it.detection.score >= threshold - BARGE_IN_LOG_BELOW) {
                                 val now = System.currentTimeMillis()
-                                if (now - lastBoostLogMs >= detectionCooldownMs) {
+                                if (now - lastBoostLogMs >= BARGE_IN_LOG_INTERVAL_MS) {
                                     lastBoostLogMs = now
-                                    Timber.i("BargeIn: wake word score ${it.detection.score} during reply is under the stricter threshold $threshold, ignored")
+                                    val verdict = if (detected) "detected" else "under the threshold"
+                                    Timber.i("BargeIn: wake word score %.2f during reply, threshold %.2f (margin %.2f), %s".format(
+                                        it.detection.score, threshold, margin, verdict))
                                 }
                             }
                             val outcome = rearmGate.onScore(wakeWordId, it.detection.score, detected, threshold)
