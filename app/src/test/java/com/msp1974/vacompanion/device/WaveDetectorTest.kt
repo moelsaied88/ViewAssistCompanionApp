@@ -41,13 +41,37 @@ class WaveDetectorTest {
         assertEquals(1, detections.size)
         val (time, wave) = detections.first()
         assertTrue("found within the window, at $time ms", time <= 1500)
-        assertTrue(wave.reversals >= 3)
-        assertTrue(wave.area >= WaveDetector.MIN_AREA)
+        assertTrue(wave.reversals >= WaveThresholds.HIGH.minReversals)
+        assertTrue(wave.area >= WaveThresholds.HIGH.minArea)
+    }
+
+    @Test
+    fun aHandWaveIsDetectedAtEverySensitivity() {
+        for (thresholds in listOf(WaveThresholds.LOW, WaveThresholds.NORMAL, WaveThresholds.HIGH)) {
+            assertEquals("$thresholds", 1, run(WaveDetector(thresholds), wave(0, 1500)).size)
+        }
+    }
+
+    @Test
+    fun highSensitivityTakesLessThanLow() {
+        // Back-forth-back, a smaller swing, from a little further away.
+        val short = wave(0, 1000, amplitude = 0.1, peakArea = 0.09)
+        assertEquals(1, run(WaveDetector(WaveThresholds.HIGH), short).size)
+        assertTrue(run(WaveDetector(WaveThresholds.LOW), short).isEmpty())
+    }
+
+    @Test
+    fun theSettingPicksThePreset() {
+        assertEquals(WaveThresholds.LOW, WaveThresholds.forSensitivity("low"))
+        assertEquals(WaveThresholds.NORMAL, WaveThresholds.forSensitivity("normal"))
+        assertEquals(WaveThresholds.HIGH, WaveThresholds.forSensitivity("high"))
+        assertEquals(WaveThresholds.HIGH, WaveThresholds.forSensitivity(""))
     }
 
     @Test
     fun aSlowerWaveIsStillDetected() {
         assertEquals(1, run(WaveDetector(), wave(0, 2000, hz = 1.3)).size)
+        assertEquals(1, run(WaveDetector(WaveThresholds.LOW), wave(0, 2000, hz = 1.3)).size)
     }
 
     @Test
@@ -55,7 +79,7 @@ class WaveDetectorTest {
         // Across the whole picture in two seconds, close enough to change a third of it, with a
         // little jitter from arms and legs.
         val samples = (0 until 20).map { i ->
-            val jitter = if (i % 2 == 0) 0.04f else -0.04f
+            val jitter = if (i % 2 == 0) 0.03f else -0.03f
             i * stepMs to WaveSample(0.05f + i * 0.045f + jitter, 0.33f)
         }
         assertTrue(run(WaveDetector(), samples).isEmpty())
@@ -70,34 +94,37 @@ class WaveDetectorTest {
 
     @Test
     fun aWaveFarFromTheCameraIsTooSmall() {
-        assertTrue(run(WaveDetector(), wave(0, 2000, peakArea = 0.06)).isEmpty())
+        assertTrue(run(WaveDetector(), wave(0, 2000, peakArea = 0.03)).isEmpty())
+        assertTrue(run(WaveDetector(WaveThresholds.LOW), wave(0, 2000, peakArea = 0.06)).isEmpty())
     }
 
     @Test
     fun aSmallTwitchIsNotAWave() {
-        assertTrue(run(WaveDetector(), wave(0, 2000, amplitude = 0.04)).isEmpty())
+        assertTrue(run(WaveDetector(), wave(0, 2000, amplitude = 0.025)).isEmpty())
     }
 
     @Test
     fun theWholePictureChangingIsNotAWave() {
-        // A light switched on, or the camera adjusting its exposure.
-        assertTrue(run(WaveDetector(), wave(0, 2000, peakArea = 1.2)).isEmpty())
+        // A light switched on, or the camera reframing: nearly every cell changes.
+        val samples = wave(0, 2000).map { (t, s) -> t to s.copy(area = 0.95f) }
+        val detector = WaveDetector()
+        assertTrue(run(detector, samples).isEmpty())
+        assertEquals(samples.size, detector.takeStats().overAreaResets)
     }
 
     @Test
     fun swingsTooFarApartAreNotAWave() {
-        // One change of direction every 1.25 s: never three inside 1.5 s.
-        assertTrue(run(WaveDetector(), wave(0, 5000, hz = 0.4)).isEmpty())
+        // One change of direction every 2.5 s: never two inside the 2 s window.
+        assertTrue(run(WaveDetector(), wave(0, 8000, hz = 0.2)).isEmpty())
     }
 
     @Test
     fun aPauseInTheMovementStartsAgain() {
-        // Two reversals, a second of stillness, then one more: not three in a row.
-        val detector = WaveDetector()
-        val first = wave(0, 600)
-        val still = (6 until 16).map { i -> i * stepMs to WaveSample(0.5f, 0f) }
-        val second = wave(1600, 400)
-        assertTrue(run(detector, first + still + second).isEmpty())
+        // One reversal, a second of stillness, then one more: not two in a row.
+        val first = listOf(0.4f, 0.5f, 0.6f, 0.5f, 0.4f).mapIndexed { i, p -> i * stepMs to WaveSample(p, 0.2f) }
+        val still = (5 until 15).map { i -> i * stepMs to WaveSample(0.5f, 0f) }
+        val second = listOf(0.4f, 0.5f, 0.6f, 0.5f).mapIndexed { i, p -> (1500 + i * stepMs) to WaveSample(p, 0.2f) }
+        assertTrue(run(WaveDetector(), first + still + second).isEmpty())
     }
 
     @Test
@@ -111,6 +138,21 @@ class WaveDetectorTest {
         val later = run(detector, wave(firstAt + WaveDetector.COOLDOWN_MS, 1500))
         assertEquals(1, later.size)
         assertTrue(later.first().first >= firstAt + WaveDetector.COOLDOWN_MS)
+    }
+
+    @Test
+    fun statsDescribeWhatWasSeenAndStartAgainOnceTaken() {
+        val detector = WaveDetector()
+        val samples = wave(0, 1000, amplitude = 0.04) // a swing too small to count
+        run(detector, samples)
+        val stats = detector.takeStats()
+        assertEquals(samples.size, stats.samples)
+        assertEquals(samples.size, stats.inWindow)
+        assertEquals(0.25f, stats.peakArea, 0.01f)
+        assertTrue(stats.largestSwing in 0.05f..0.08f)
+        assertEquals(0, stats.maxReversals)
+        assertEquals(0, stats.overAreaResets)
+        assertEquals(WaveStats(0, 0, 0f, 0f, 0, 0, 0), detector.takeStats())
     }
 
     @Test
@@ -129,6 +171,23 @@ class WaveDetectorTest {
         // Small changes are camera noise.
         val noisy = IntArray(w * h) { i -> 100 + (i % 7) * 3 }
         assertEquals(0f, WaveDetector.measure(previous, noisy, alongX = true).area, 0f)
+    }
+
+    @Test
+    fun theWholePictureGettingBrighterIsNotMovement() {
+        val w = WaveDetector.GRID_WIDTH
+        val h = WaveDetector.GRID_HEIGHT
+        val previous = IntArray(w * h) { i -> 60 + (i % 11) * 5 }
+        // The camera raised its exposure: every cell 40 brighter.
+        val brighter = IntArray(w * h) { i -> previous[i] + 40 }
+        val sample = WaveDetector.measure(previous, brighter, alongX = true)
+        assertEquals(0f, sample.area, 0f)
+        assertEquals(40, sample.shift)
+        // A hand over the left quarter while that happens still shows.
+        val withHand = IntArray(w * h) { i -> if (i % w < w / 4) 230 else previous[i] + 40 }
+        val hand = WaveDetector.measure(previous, withHand, alongX = true)
+        assertEquals(0.25f, hand.area, 0.01f)
+        assertEquals(0.125f, hand.position, 0.01f)
     }
 
     @Test

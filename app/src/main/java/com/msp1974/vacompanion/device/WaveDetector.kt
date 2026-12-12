@@ -7,56 +7,99 @@ import kotlin.math.abs
  * One look at how the picture changed between two camera frames: where the change is, across the
  * picture (0 = one side, 1 = the other), and how much of the picture changed (0..1).
  */
-data class WaveSample(val position: Float, val area: Float)
+data class WaveSample(val position: Float, val area: Float, val shift: Int = 0)
 
 /** A hand wave: how many times the movement changed direction, and the average share of the
  *  picture that was moving while it did. */
 data class WaveDetection(val reversals: Int, val area: Float)
 
 /**
+ * How strict [WaveDetector] is. The "Wave to stop" sensitivity setting picks one of the presets.
+ *
+ * @property minReversals changes of direction that make a wave.
+ * @property minSwing the share of the picture's width each swing must cover, so jitter doesn't count.
+ * @property minArea at least this share of the picture must change between frames: a hand close
+ *  to the device, not someone across the room.
+ * @property maxArea more than this is the whole picture changing (a light, the camera adjusting or
+ *  reframing), not a hand.
+ * @property maxGapMs movement that stops for longer than this ends the gesture.
+ * @property windowMs the changes of direction must all fall within this long.
+ */
+data class WaveThresholds(
+    val minReversals: Int,
+    val minSwing: Float,
+    val minArea: Float,
+    val maxArea: Float,
+    val maxGapMs: Long,
+    val windowMs: Long,
+) {
+    companion object {
+        /** Back-forth-back-forth, close by: the first, strictest version. */
+        val LOW = WaveThresholds(3, 0.12f, 0.10f, 0.70f, 500, 1500)
+        val NORMAL = WaveThresholds(2, 0.10f, 0.07f, 0.75f, 600, 1750)
+        /** Back-forth-back is enough, from a little further away. The default for now: the
+         *  stricter version never triggered on a Portal. */
+        val HIGH = WaveThresholds(2, 0.08f, 0.04f, 0.80f, 700, 2000)
+
+        /** The preset for the setting's value ("low", "normal" or "high"); anything else is high. */
+        fun forSensitivity(sensitivity: String): WaveThresholds = when (sensitivity) {
+            "low" -> LOW
+            "normal" -> NORMAL
+            else -> HIGH
+        }
+    }
+}
+
+/**
+ * What [WaveDetector] saw since the stats were last taken, for the "Wave stats" log line.
+ *
+ * @property samples frames compared.
+ * @property inWindow those whose changed area was inside the thresholds' window.
+ * @property peakArea the largest share of the picture that changed between two frames.
+ * @property largestSwing the largest swing of the movement's middle, as a share of the width.
+ * @property maxReversals the most changes of direction seen inside the window at once.
+ * @property overAreaResets gestures thrown away because nearly the whole picture changed.
+ * @property peakShift the largest brightness change of the whole picture (0..255) taken out
+ *  before measuring, from the camera adjusting its exposure.
+ */
+data class WaveStats(
+    val samples: Int,
+    val inWindow: Int,
+    val peakArea: Float,
+    val largestSwing: Float,
+    val maxReversals: Int,
+    val overAreaResets: Int,
+    val peakShift: Int,
+)
+
+/**
  * Recognises a deliberate side-to-side hand wave close to the camera, for "wave to stop".
  *
  * Fed with [WaveSample]s from consecutive frames (see [measure]). A wave is a large patch of
- * movement whose middle swings back and forth: at least [minReversals] changes of direction, each
- * a swing of at least [minSwing] of the picture's width, within [windowMs]. Only frames where a
- * big share of the picture changes count, so a hand close to the device does and someone across
- * the room doesn't. A person walking past moves one way only, so makes no reversals; a light
- * switched on or the camera adjusting changes nearly everything at once and is ignored.
+ * movement whose middle swings back and forth: [WaveThresholds.minReversals] changes of
+ * direction, each a swing of at least [WaveThresholds.minSwing] of the picture's width, within
+ * [WaveThresholds.windowMs]. Only frames where a big enough share of the picture changes count,
+ * so a hand close to the device does and someone across the room doesn't. A person walking past
+ * moves one way only, so makes no reversals; a light switched on or the camera adjusting changes
+ * nearly everything at once and is ignored.
  *
  * Pure Kotlin with no Android types, so it can be unit tested with made-up samples. Not thread
  * safe: feed it from one thread (the camera's analysis thread).
  */
 class WaveDetector(
-    private val windowMs: Long = WINDOW_MS,
-    private val minReversals: Int = MIN_REVERSALS,
-    private val minArea: Float = MIN_AREA,
-    private val maxArea: Float = MAX_AREA,
-    private val minSwing: Float = MIN_SWING,
-    private val maxGapMs: Long = MAX_GAP_MS,
+    private val thresholds: WaveThresholds = WaveThresholds.HIGH,
     private val cooldownMs: Long = COOLDOWN_MS,
 ) {
     companion object {
-        /** The direction changes must all fall within this long. */
-        const val WINDOW_MS = 1500L
-        /** Back-forth-back-forth: three changes of direction. */
-        const val MIN_REVERSALS = 3
-        /** At least this share of the picture must change between frames: a hand close to the
-         *  device, not someone across the room. */
-        const val MIN_AREA = 0.10f
-        /** More than this is the whole picture changing (a light, the camera adjusting), not a hand. */
-        const val MAX_AREA = 0.70f
-        /** Each swing must cover at least this share of the picture's width, so jitter doesn't count. */
-        const val MIN_SWING = 0.12f
-        /** Movement that stops for longer than this ends the gesture. */
-        const val MAX_GAP_MS = 500L
         /** After a wave, ignore the camera for this long so one wave acts once. */
         const val COOLDOWN_MS = 3000L
 
         /** The size of the small greyscale picture compared between frames. */
         const val GRID_WIDTH = 40
         const val GRID_HEIGHT = 30
-        /** A cell whose brightness (0..255) changes by more than this has changed. */
-        const val PIXEL_THRESHOLD = 30
+        /** A cell whose brightness (0..255) changes by more than this, beyond the change of the
+         *  whole picture, has changed. */
+        const val PIXEL_THRESHOLD = 25
 
         /**
          * Shrinks a frame's brightness plane (the Y plane of a YUV frame) to a [gridWidth] x
@@ -90,26 +133,45 @@ class WaveDetector(
          * across the picture the changed cells are on average. [alongX] is false when the frame
          * is turned a quarter turn from upright, so that side to side for the person is the
          * frame's vertical.
+         *
+         * The picture's median change is taken off every cell first: the Portal's camera adjusts
+         * its exposure by itself (it follows faces), which brightens or darkens the whole picture
+         * at once and is not movement. A hand covers well under half the picture, so it doesn't
+         * move the median.
          */
         fun measure(
             previous: IntArray, current: IntArray, alongX: Boolean,
             gridWidth: Int = GRID_WIDTH, gridHeight: Int = GRID_HEIGHT,
             threshold: Int = PIXEL_THRESHOLD,
         ): WaveSample {
+            val cellCount = gridWidth * gridHeight
+            val shift = medianChange(previous, current, cellCount)
             var count = 0
             var sum = 0L
             for (gy in 0 until gridHeight) {
                 for (gx in 0 until gridWidth) {
                     val i = gy * gridWidth + gx
-                    if (abs(current[i] - previous[i]) > threshold) {
+                    if (abs(current[i] - previous[i] - shift) > threshold) {
                         count++
                         sum += if (alongX) gx else gy
                     }
                 }
             }
-            if (count == 0) return WaveSample(0.5f, 0f)
+            if (count == 0) return WaveSample(0.5f, 0f, shift)
             val cells = if (alongX) gridWidth else gridHeight
-            return WaveSample((sum.toFloat() / count + 0.5f) / cells, count.toFloat() / (gridWidth * gridHeight))
+            return WaveSample((sum.toFloat() / count + 0.5f) / cells, count.toFloat() / cellCount, shift)
+        }
+
+        /** The median of (current - previous) over the cells, by a histogram of -255..255. */
+        private fun medianChange(previous: IntArray, current: IntArray, cellCount: Int): Int {
+            val histogram = IntArray(511)
+            for (i in 0 until cellCount) histogram[(current[i] - previous[i]).coerceIn(-255, 255) + 255]++
+            var seen = 0
+            for (bin in histogram.indices) {
+                seen += histogram[bin]
+                if (seen * 2 >= cellCount) return bin - 255
+            }
+            return 0
         }
     }
 
@@ -126,7 +188,16 @@ class WaveDetector(
     private val areas = ArrayDeque<Pair<Long, Float>>()
     private var cooldownUntilMs = Long.MIN_VALUE
 
-    /** Forgets the gesture in progress (not the cooldown). */
+    // Since the stats were last taken (see takeStats).
+    private var statSamples = 0
+    private var statInWindow = 0
+    private var statPeakArea = 0f
+    private var statLargestSwing = 0f
+    private var statMaxReversals = 0
+    private var statOverAreaResets = 0
+    private var statPeakShift = 0
+
+    /** Forgets the gesture in progress (not the cooldown or the stats). */
     fun reset() {
         direction = 0
         extreme = 0f
@@ -138,51 +209,80 @@ class WaveDetector(
         areas.clear()
     }
 
+    /** What was seen since the last call, then starts counting again. */
+    fun takeStats(): WaveStats {
+        val stats = WaveStats(
+            statSamples, statInWindow, statPeakArea, statLargestSwing,
+            statMaxReversals, statOverAreaResets, statPeakShift,
+        )
+        statSamples = 0
+        statInWindow = 0
+        statPeakArea = 0f
+        statLargestSwing = 0f
+        statMaxReversals = 0
+        statOverAreaResets = 0
+        statPeakShift = 0
+        return stats
+    }
+
     /**
      * Adds the change measured at [timeMs] (any steadily increasing clock). Returns the wave when
      * this sample completes one, otherwise null.
      */
     fun addSample(timeMs: Long, sample: WaveSample): WaveDetection? {
+        statSamples++
+        statPeakArea = maxOf(statPeakArea, sample.area)
+        statPeakShift = maxOf(statPeakShift, abs(sample.shift))
         if (timeMs < cooldownUntilMs) return null
 
-        if (sample.area > maxArea) {
+        if (sample.area > thresholds.maxArea) {
             // The whole picture changed: not a hand. Start again.
+            statOverAreaResets++
             reset()
             return null
         }
-        if (sample.area < minArea) {
+        if (sample.area < thresholds.minArea) {
             // Too little movement. A hand slows at each end of its swing, so a short gap is fine.
-            if (lastMovingMs >= 0 && timeMs - lastMovingMs > maxGapMs) reset()
+            if (lastMovingMs >= 0 && timeMs - lastMovingMs > thresholds.maxGapMs) reset()
             return null
         }
-        if (lastMovingMs >= 0 && timeMs - lastMovingMs > maxGapMs) reset()
+        statInWindow++
+        if (lastMovingMs >= 0 && timeMs - lastMovingMs > thresholds.maxGapMs) reset()
         lastMovingMs = timeMs
         areas.addLast(timeMs to sample.area)
-        while (areas.isNotEmpty() && areas.first().first < timeMs - windowMs) areas.removeFirst()
+        while (areas.isNotEmpty() && areas.first().first < timeMs - thresholds.windowMs) areas.removeFirst()
 
         val position = sample.position
         when (direction) {
             0 -> {
                 low = if (low.isNaN()) position else minOf(low, position)
                 high = if (high.isNaN()) position else maxOf(high, position)
-                if (position - low >= minSwing) startSwing(1, position, timeMs)
-                else if (high - position >= minSwing) startSwing(-1, position, timeMs)
+                statLargestSwing = maxOf(statLargestSwing, high - low)
+                if (position - low >= thresholds.minSwing) startSwing(1, position, timeMs)
+                else if (high - position >= thresholds.minSwing) startSwing(-1, position, timeMs)
             }
             else -> {
                 val further = if (direction > 0) position > extreme else position < extreme
                 if (further) {
                     extreme = position
                     extremeTimeMs = timeMs
-                } else if (abs(extreme - position) >= minSwing) {
-                    // Turned back by a full swing: the turn was at the furthest point.
-                    reversalTimes.addLast(extremeTimeMs)
-                    startSwing(-direction, position, timeMs)
+                } else {
+                    val swing = abs(extreme - position)
+                    statLargestSwing = maxOf(statLargestSwing, swing)
+                    if (swing >= thresholds.minSwing) {
+                        // Turned back by a full swing: the turn was at the furthest point.
+                        reversalTimes.addLast(extremeTimeMs)
+                        startSwing(-direction, position, timeMs)
+                    }
                 }
             }
         }
 
-        while (reversalTimes.isNotEmpty() && reversalTimes.first() < timeMs - windowMs) reversalTimes.removeFirst()
-        if (reversalTimes.size < minReversals) return null
+        while (reversalTimes.isNotEmpty() && reversalTimes.first() < timeMs - thresholds.windowMs) {
+            reversalTimes.removeFirst()
+        }
+        statMaxReversals = maxOf(statMaxReversals, reversalTimes.size)
+        if (reversalTimes.size < thresholds.minReversals) return null
 
         val detection = WaveDetection(reversalTimes.size, areas.map { it.second }.average().toFloat())
         cooldownUntilMs = timeMs + cooldownMs
