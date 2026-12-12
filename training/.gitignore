@@ -1,0 +1,4 @@
+# Everything the recipe generates or downloads (several GB) lives here.
+work/
+__pycache__/
+*.pyc

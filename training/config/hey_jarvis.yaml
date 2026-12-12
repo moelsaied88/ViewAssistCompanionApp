@@ -1,0 +1,138 @@
+# Recipe for a "Hey Jarvis" LiveKit WakeWord model (livekit-wakeword-v2 streaming ONNX) that keeps
+# working while music or TV plays near the device. Every script reads this file
+# (`--config config/hey_jarvis.yaml` is the default). Paths are relative to training/.
+
+wakeword: hey jarvis
+model_name: hey_jarvis_music      # output: work/models/hey_jarvis_music.onnx
+language: en
+work_dir: work                    # all downloads and generated data (gitignored, ~15 GB)
+seed: 1234
+
+# ---------------------------------------------------------------------------------------------
+# Synthetic speech
+# ---------------------------------------------------------------------------------------------
+tts:
+  piper:                          # rhasspy/piper-sample-generator, LibriTTS-R generator (904 voices)
+    enabled: true
+    generator_url: https://github.com/rhasspy/piper-sample-generator/releases/download/v2.0.0/en_US-libritts_r-medium.pt
+    positives: 3000
+    max_speakers: 800             # the README advises < 904: the last speakers have artifacts
+    batch_size: 64                # GPU; lower to 8-16 on a Mac
+    length_scales: [0.75, 0.9, 1.0, 1.1, 1.25]
+    noise_scales: [0.667, 0.75, 0.85, 0.98]
+    noise_scale_ws: [0.6, 0.8, 1.0]
+    slerp_weights: [0.3, 0.5, 0.7]
+    texts: ["hey jarvis", "hey, jarvis", "hey jarvis.", "hey jarvis!"]
+    adversarial_per_phrase: 120
+  kokoro:                         # hexgrad Kokoro-82M (Apache-2.0), a second, different TTS engine
+    enabled: true
+    per_voice: 40                 # clips per voice (train voices) and per eval voice
+    speeds: [0.85, 0.95, 1.0, 1.1, 1.2]
+    blends: 300                   # extra clips from 50/50 blends of two train voices
+    train_voices: [af_alloy, af_aoede, af_bella, af_heart, af_jessica, af_kore, af_nicole, af_nova,
+                   af_river, af_sarah, af_sky, am_adam, am_echo, am_eric, am_fenrir, am_liam,
+                   am_michael, am_onyx, am_puck]
+    eval_voices: [bf_alice, bf_emma, bf_isabella, bf_lily, bm_daniel, bm_fable, bm_george, bm_lewis]
+    adversarial_per_phrase: 30
+  livekit_tts:                    # LiveKit's own generator (LiveKit Inference TTS). Optional:
+    enabled: false                # needs LIVEKIT_URL/API_KEY/API_SECRET and spends TTS credit
+    clips: 1.0                    # `setup --clips` multiplier (1.0 = ~1,650 train clips)
+
+# Close-sounding phrases the model must not fire on. Deliberately NOT included: "jarvis" alone
+# and "hey" alone. Far away under music the "hey" is often barely audible, so teaching the model
+# to reject a bare "jarvis" would raise false rejects in exactly the case we are fixing.
+adversarial_phrases:
+  - hey travis
+  - hey marvin
+  - hey harvey
+  - hey jarrod
+  - hey davis
+  - hey service
+  - hey nervous
+  - hey jasmine
+  - hey garvey
+  - hey jervis
+  - hey artist
+  - a jar of this
+  - hey chavez
+  - hey java
+  - hey jarvie
+  - okay travis
+
+# ---------------------------------------------------------------------------------------------
+# Background audio and rooms
+# ---------------------------------------------------------------------------------------------
+sources:                          # Hugging Face datasets (public); prepare_noise.py downloads them
+  music_train: {repo: binhpham/musan-music, files: "data/other-*.parquet"}      # ~28 h, CC BY/BY-SA/PD
+  music_eval:  {repo: binhpham/musan-music, files: "data/test-*.parquet"}       # ~12 h, held out
+  fma_xs:      {repo: mchl914/fma_xsmall, file: fma_xs.zip, enabled: true}     # extra music, CC BY
+  tv_speech:                      # People's Speech (CC BY / BY-SA): archive.org broadcasts and talks
+    repo: MLCommons/peoples_speech
+    train_files: ["dirty/test-00001-of-00011.parquet", "dirty/test-00002-of-00011.parquet"]
+    eval_files: ["validation/validation-00000-of-00005.parquet"]
+  rir_real:    {repo: quinnlue/rirs, files: ["data/train-00001-of-00008.parquet",
+                                             "data/train-00002-of-00008.parquet",
+                                             "data/train-00004-of-00008.parquet",
+                                             "data/train-00005-of-00008.parquet",
+                                             "data/train-00006-of-00008.parquet"]}
+                                  # shards 0, 3 and 7 are livekit-wakeword-bench's test rooms: skipped
+  speech_eval: {repo: openslr/librispeech_asr, files: "all/test.other/*.parquet"}  # unseen in training
+
+noise:
+  pool_hours: 12                  # GPU noise pool (float16): 12 h = 1.4 GB of GPU memory
+  mix:                            # share of the pool, by duration
+    music: 0.40                   # MUSAN music + FMA; half of it reverberated across a room
+    tv: 0.20                      # broadcast speech over music beds, reverberated
+    aec_residual: 0.15            # simulated leftover of the Portal's OWN playback after AEC
+    portal_ambient: 0.0           # real Portal captures (PORTAL_CLIPS.md); set e.g. 0.15 when present
+    livekit_default: 0.25         # LiveKit's own pool: MUSAN noise + DNS noise
+  tv_music_bed_db: [-20, -6]      # music level under the TV speech
+  reverb_share: 0.5               # share of music/TV clips played through a far-field room
+  snr_buckets:                    # [low dB, high dB, weight]: SNR drawn per training row
+    - [-5, 0, 0.10]
+    - [0, 10, 0.60]               # the target: music/TV at 0-10 dB (Amazon 1808.00563 used 0-40)
+    - [10, 20, 0.20]
+    - [20, 30, 0.10]
+
+rir:
+  p_rir: 0.85                     # LiveKit default 0.5
+  mix: {far_field_sim: 0.60, real: 0.20, mit: 0.20}
+  far_field_sim:                  # pyroomacoustics image-source rooms, mic near a wall like a Portal
+    count: 2000
+    eval_count: 300               # separate rooms (other seed) for evaluation only
+    room_m: [[3.0, 8.0], [3.0, 7.0], [2.4, 3.5]]
+    rt60_s: [0.25, 0.9]
+    distance_m: [1.5, 5.0]
+    max_order: 40
+
+dsp_sim:                          # what Meta's DSP + our WebRTC NS/AGC2 do to the mix
+  p_ns: 0.5                       # share of rows passed through a simulated noise suppressor
+  ns_floor_db: [-25, -10]
+  ns_oversub: [1.0, 2.5]
+  level_dbfs: [-32, -3]           # AGC2 keeps the level up: narrower than LiveKit's (-40, -2)
+
+# ---------------------------------------------------------------------------------------------
+# Training (livekit-wakeword 2.1.4 trainer, driven by scripts/train.py)
+# ---------------------------------------------------------------------------------------------
+train:
+  steps: 8000                     # LiveKit default 5,000; more augmentation variety needs more
+  target_fpph: 0.5                # calibration: score 0.5 = this many false alarms per hour
+  p_party: 0.3                    # overlapping talkers (LiveKit's STANDARD_P_PARTY)
+  workers: 6                      # data loader processes (need about this many CPU cores)
+  device: auto                    # cuda, mps or cpu
+  portal_oversample: 10           # each real Portal clip counts this many times
+
+portal:
+  holdout_share: 0.3              # real clips kept out of training, for evaluation
+  min_holdout: 8
+
+# ---------------------------------------------------------------------------------------------
+# Evaluation (scripts/evaluate.py)
+# ---------------------------------------------------------------------------------------------
+eval:
+  snr_db: [null, 20, 10, 5, 0]    # null = no music; 10 dB is the headline number
+  thresholds: [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9]
+  fa_hours: {music: 6, tv: 3, speech: 3}
+  target_fa_per_hour: 0.5         # threshold suggestion: lowest one at or below this
+  debounce_s: 2.0                 # the app's detection cooldown
+  workers: 8

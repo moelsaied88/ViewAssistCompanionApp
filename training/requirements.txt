@@ -1,0 +1,12 @@
+# Python 3.12 or 3.13 (livekit-wakeword-bench, which the trainer uses for its noise and RIR
+# sources, needs 3.12+). On Linux, PyPI's torch wheels include CUDA; on macOS they include MPS.
+livekit-wakeword[train]==2.1.4
+piper-sample-generator==3.2.0
+kokoro>=0.9.4
+pyroomacoustics>=0.8
+huggingface_hub>=0.25
+soundfile>=0.12
+soxr>=0.3
+scipy>=1.11
+pyyaml>=6.0
+pyarrow>=14
