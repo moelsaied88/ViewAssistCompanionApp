@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.os.SystemClock
+import com.msp1974.vacompanion.audio.EchoReference
 import timber.log.Timber
 import java.nio.ByteBuffer
 
@@ -43,6 +44,9 @@ class SendspinAudioOutput {
     @Volatile
     private var preferredDevice: AudioDeviceInfo? = null
 
+    // What is written to the track, at the track's volume, for the microphone's echo canceller.
+    private val echo = EchoReference.shared.source("sendspin")
+
     /** (Re)starts output for a new stream. Reuses the track if the format is unchanged. */
     fun start(sampleRate: Int, channels: Int, bitDepth: Int): Boolean = synchronized(lock) {
         if (bitDepth != 16) {
@@ -65,6 +69,7 @@ class SendspinAudioOutput {
             try {
                 existing.pause()
                 existing.flush()
+                echo.flush()
                 resetProgress()
                 existing.setVolume(gain)
                 existing.play()
@@ -141,6 +146,7 @@ class SendspinAudioOutput {
 
         val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceIn(1, MAX_WRITE_WAIT_MS)
         while (buffer.position() < end && isStarted) {
+            val segmentStart = buffer.position()
             val written = try {
                 t.write(buffer, end - buffer.position(), AudioTrack.WRITE_NON_BLOCKING)
             } catch (e: Exception) {
@@ -156,6 +162,10 @@ class SendspinAudioOutput {
             if (written == 0) {
                 if (SystemClock.elapsedRealtime() >= deadline) break
                 sleepQuietly(WRITE_RETRY_MS)
+            } else {
+                val segment = buffer.duplicate()
+                segment.limit(segmentStart + written).position(segmentStart)
+                echo.push(segment, sampleRate, channels, EchoReference.Encoding.PCM_16, gain)
             }
         }
 
@@ -207,6 +217,7 @@ class SendspinAudioOutput {
     fun pause() {
         synchronized(lock) {
             isStarted = false
+            echo.flush()
             val t = track ?: return
             try {
                 t.pause()
@@ -242,6 +253,7 @@ class SendspinAudioOutput {
     }
 
     private fun releaseLocked() {
+        echo.flush()
         val t = track ?: return
         track = null
         runCatching { t.pause() }

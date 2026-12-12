@@ -11,11 +11,13 @@ import android.media.AudioTrack
 import android.os.IBinder
 import androidx.media3.common.util.UnstableApi
 import com.msp1974.vacompanion.audio.AudioOutputRouter
+import com.msp1974.vacompanion.audio.EchoReference
 import com.msp1974.vacompanion.device.DeviceManager
 import com.msp1974.vacompanion.utils.Event
 import com.msp1974.vacompanion.utils.EventListener
 import dagger.hilt.android.AndroidEntryPoint
 import timber.log.Timber
+import java.nio.ByteBuffer
 import javax.inject.Inject
 
 
@@ -35,6 +37,15 @@ class VoicePlayerService : Service(), EventListener {
 
     var isReady = false
     var isPlaying = false
+
+    // The reply's format and volume, so what is played can be copied to the microphone's echo
+    // canceller.
+    private val echo = EchoReference.shared.source("voice")
+    private var rate = DEFAULT_RATE
+    private var channels = DEFAULT_CHANNELS
+    private var width = DEFAULT_WIDTH
+    @Volatile
+    private var volume = 1f
 
     companion object {
         var sInstance: VoicePlayerService? = null
@@ -99,6 +110,10 @@ class VoicePlayerService : Service(), EventListener {
         releaseTrack()
         mediaPlayer = createPlayer(rate, width, channels)
         mediaPlayer?.setVolume(1.0f)
+        this.rate = rate
+        this.channels = channels
+        this.width = width
+        volume = 1f
 
         try {
             mediaPlayer?.play()
@@ -115,6 +130,12 @@ class VoicePlayerService : Service(), EventListener {
         }
         try {
             isPlaying = true
+            // Copied before the write: it blocks until the last of the buffer is queued, by
+            // which time the start of it may already have been played. 8-bit replies are not
+            // copied.
+            if (width == 2) {
+                echo.push(ByteBuffer.wrap(buffer), rate, channels, EchoReference.Encoding.PCM_16, volume)
+            }
             val writeResult = mediaPlayer?.write(buffer, 0, buffer.size) ?: 0
             if (writeResult < 0) {
                 Timber.w("AudioTrack write failed with code $writeResult")
@@ -131,6 +152,7 @@ class VoicePlayerService : Service(), EventListener {
                 if (force) {
                     track.pause()
                     track.flush()
+                    echo.flush()
                 } else {
                     track.stop()
                 }
@@ -181,6 +203,7 @@ class VoicePlayerService : Service(), EventListener {
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                         hasAudioFocus = false
                         mediaPlayer?.setVolume(0.2f)
+                        volume = 0.2f
                     }
                 }
             }

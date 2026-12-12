@@ -441,7 +441,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         Timber.i(
             "Experimental settings: wake word arbitration=${config.wakeWordArbitrationEnabled}, " +
                 "ducking scope=${config.duckScope}, " +
-                "suppress wake sound=${config.suppressWakeSound}, minimum mic level=${config.micMinLevel} dB, level calibration=${"%+.1f".format(config.wakeLevelOffsetDb)} dB"
+                "suppress wake sound=${config.suppressWakeSound}, echo cancellation=${config.echoCancellation}, minimum mic level=${config.micMinLevel} dB, level calibration=${"%+.1f".format(config.wakeLevelOffsetDb)} dB"
         )
         Timber.d("Starting Wake Word Detection")
         sendDiagnostics(0f, 0f)

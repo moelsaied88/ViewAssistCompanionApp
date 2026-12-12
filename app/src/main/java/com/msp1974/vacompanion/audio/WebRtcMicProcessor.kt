@@ -12,15 +12,32 @@ import kotlin.math.roundToInt
  *
  * Its output level is fixed, so the `mic_gain` setting is applied afterwards with [applyGainDb].
  *
- * Echo cancellation is left off: it needs the speaker's output fed in as a reference, which the
- * app doesn't do, and without one it only costs CPU.
+ * Echo cancellation (AEC3) takes out what this app's own players are sending to the speaker, so the
+ * wake word is heard over music and speech. Their output is collected by [EchoReference], and for
+ * every 10 ms capture frame the matching reference frame is fed in first ([EchoFeed]).
  */
 class WebRtcMicProcessor(
     private val processFrame: (samples: ShortArray, offset: Int) -> Int,
     private val closeNative: () -> Unit,
+    // Null when echo cancellation is off.
+    private val echo: EchoFeed? = null,
 ) : AutoCloseable {
 
+    /** The echo canceller's side of the native module, and where its reference comes from. */
+    class EchoFeed(
+        val reader: EchoReference.Reader,
+        val processRender: (samples: ShortArray, offset: Int) -> Int,
+        val setStreamDelay: (delayMs: Int) -> Int,
+    )
+
     private var closed = false
+
+    /** Whether this processor cancels the echo of the app's own playback. */
+    val echoCancellation: Boolean get() = echo != null
+
+    // Reference frames for the capture frames being processed, reused between calls.
+    private var reference = ShortArray(0)
+    private var renderFailed = false
 
     /**
      * Processes [input] and returns the result as a new array. WebRTC works on whole 10 ms frames,
@@ -33,8 +50,23 @@ class WebRtcMicProcessor(
     fun process(input: ShortArray): ShortArray {
         val out = input.copyOf()
         if (closed) return out
+        val frames = out.size / FRAME_SAMPLES
+        if (echo != null && frames > 0) {
+            if (reference.size < frames * FRAME_SAMPLES) reference = ShortArray(frames * FRAME_SAMPLES)
+            echo.reader.read(reference, frames)
+        }
         var offset = 0
         while (offset + FRAME_SAMPLES <= out.size) {
+            if (echo != null) {
+                // The speaker's frame goes in first, keeping the two streams one frame for one.
+                val render = echo.processRender(reference, offset)
+                if (render != 0 && !renderFailed) {
+                    renderFailed = true
+                    Timber.w("AEC: WebRTC reference frame processing returned $render")
+                }
+                // Only a starting point: AEC3 measures the actual delay itself.
+                echo.setStreamDelay(STREAM_DELAY_HINT_MS)
+            }
             val result = processFrame(out, offset)
             if (result != 0) {
                 Timber.w("WebRTC frame processing returned $result")
@@ -56,6 +88,13 @@ class WebRtcMicProcessor(
         /** 10 ms at 16 kHz. */
         const val FRAME_SAMPLES = 160
 
+        /**
+         * Roughly how long after a reference frame is fed in its echo reaches the capture stream:
+         * the output latency plus the input latency (including the part of the 80 ms read the
+         * frame sits in).
+         */
+        private const val STREAM_DELAY_HINT_MS = 60
+
         /** [samples] made [gainDb] louder (or quieter, if negative), without wrapping when it clips. */
         fun applyGainDb(samples: ShortArray, gainDb: Float): ShortArray {
             if (gainDb == 0f) return samples
@@ -66,13 +105,14 @@ class WebRtcMicProcessor(
         }
 
         /**
-         * Starts WebRTC processing, or returns null - after logging why - if it can't be started,
-         * such as on a device the native library doesn't support. The microphone then carries on
-         * without gain control or noise suppression.
+         * Starts WebRTC processing, with echo cancellation if [echoCancellation], or returns null -
+         * after logging why - if it can't be started, such as on a device the native library
+         * doesn't support. The microphone then carries on without gain control or noise
+         * suppression.
          */
-        fun create(): WebRtcMicProcessor? = try {
+        fun create(echoCancellation: Boolean = true): WebRtcMicProcessor? = try {
             val config = WebRtcApm.Config().apply {
-                aecEnabled = false
+                aecEnabled = echoCancellation
                 nsEnabled = true
                 nsLevel = WebRtcApm.NsLevel.MODERATE
                 agcEnabled = true
@@ -82,7 +122,14 @@ class WebRtcMicProcessor(
             }
             val apm = WebRtcApm(config)
             Timber.i("WebRTC audio processing started")
-            WebRtcMicProcessor(apm::processCaptureStream, apm::close)
+            val echo = if (echoCancellation) {
+                Timber.i("AEC: WebRTC echo cancellation (AEC3) on, reference from this app's players (EchoRef)")
+                EchoFeed(EchoReference.shared.newReader(), apm::processRenderStream, apm::setStreamDelay)
+            } else {
+                Timber.i("AEC: WebRTC echo cancellation off")
+                null
+            }
+            WebRtcMicProcessor(apm::processCaptureStream, apm::close, echo)
         } catch (t: Throwable) {
             // Includes UnsatisfiedLinkError, which is an Error, not an Exception.
             Timber.e(t, "WebRTC audio processing is not available on this device")

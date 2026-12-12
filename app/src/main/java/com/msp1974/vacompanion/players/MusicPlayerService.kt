@@ -22,7 +22,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
+import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import com.msp1974.vacompanion.audio.AudioOutputRouter
+import com.msp1974.vacompanion.audio.EchoReference
 import com.msp1974.vacompanion.broadcasts.VacaBroadcastMessage
 import com.msp1974.vacompanion.utils.Event
 import com.msp1974.vacompanion.utils.EventListener
@@ -36,6 +38,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import java.nio.ByteBuffer
 import javax.inject.Inject
 import kotlin.math.min
 import kotlin.time.Duration.Companion.milliseconds
@@ -244,6 +247,8 @@ class MusicPlayerService : Service(), EventListener {
     // tracks this process keeps alive can exceed AudioFlinger's small per-process buffer pool on
     // low-memory devices (createTrack error -12). 400ms is plenty for a network stream, which
     // ExoPlayer buffers separately upstream of the track.
+    //
+    // The tee copies what the player is about to play to the microphone's echo canceller.
     private fun createRenderersFactory() = object : DefaultRenderersFactory(this) {
         override fun buildAudioSink(
             context: Context,
@@ -257,7 +262,38 @@ class MusicPlayerService : Service(), EventListener {
                     .setMaxPcmBufferDurationUs(400_000)
                     .build()
             )
+            .setAudioProcessors(arrayOf(TeeAudioProcessor(EchoTap())))
             .build()
+    }
+
+    /**
+     * Passes the decoded audio to the echo reference as the sink takes it, ahead of the
+     * AudioTrack. The player's volume is applied later, by the AudioTrack, so it is passed on with
+     * each buffer.
+     */
+    private inner class EchoTap : TeeAudioProcessor.AudioBufferSink {
+        private val echo = EchoReference.shared.source("music")
+        private var sampleRate = 0
+        private var channels = 0
+        private var encoding: EchoReference.Encoding? = null
+
+        // Called with the format whenever the sink starts, seeks or ends a stream: anything still
+        // scheduled won't be played as queued, so it is dropped.
+        override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
+            sampleRate = sampleRateHz
+            channels = channelCount
+            this.encoding = when (encoding) {
+                C.ENCODING_PCM_16BIT -> EchoReference.Encoding.PCM_16
+                C.ENCODING_PCM_FLOAT -> EchoReference.Encoding.PCM_FLOAT
+                else -> null
+            }
+            echo.flush()
+        }
+
+        override fun handleBuffer(buffer: ByteBuffer) {
+            val format = encoding ?: return
+            echo.push(buffer, sampleRate, channels, format, currentOutputVolume)
+        }
     }
 
     private fun createMediaPlayer() {

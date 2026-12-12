@@ -42,8 +42,8 @@ class MicrophoneInput (
             private set
         var nsSource: String = AudioEffectSource.UNAVAILABLE
             private set
-        // Echo cancellation is only ever the platform's, so this is purely a hardware capability
-        // check - computed once since it can't change at runtime.
+        // WebRTC when its echo canceller is on (it handles this app's own playback), else the
+        // platform's if one could be attached.
         var aecSource: String  = AudioEffectSource.UNAVAILABLE
             private set
 
@@ -66,8 +66,9 @@ class MicrophoneInput (
 
     private var aec: AcousticEchoCanceler? = null
 
-    // Null if WebRTC could not be started on this device.
-    private val webRtc: WebRtcMicProcessor? = WebRtcMicProcessor.create()
+    // Null if WebRTC could not be started on this device. The echo cancellation setting is read
+    // here, so a change applies the next time the microphone is set up.
+    private val webRtc: WebRtcMicProcessor? = WebRtcMicProcessor.create(config.echoCancellation)
     private var audioDSP = AudioDSP()
 
     // Owns all microphone device selection, the AudioDeviceCallback, and Bluetooth SCO -
@@ -192,6 +193,7 @@ class MicrophoneInput (
         agcSource = if (webRtc != null) AudioEffectSource.WEBRTC else AudioEffectSource.UNAVAILABLE
         nsSource = agcSource
         aecSource = AudioEffectSource.UNAVAILABLE
+        var platformAec = false
 
         // Catch if issue with audio enhancements and do not load any platform effects.
         // The test build tries the platform echo canceller even on those devices, to see whether
@@ -203,7 +205,7 @@ class MicrophoneInput (
             if (AcousticEchoCanceler.isAvailable()) {
                 try {
                     aec = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
-                    if (aec != null) aecSource = AudioEffectSource.ANDROID
+                    platformAec = aec != null
                 } catch (e: Exception) {
                     Timber.w("Failed to attach hardware AEC: ${e.message}")
                 }
@@ -212,8 +214,15 @@ class MicrophoneInput (
             Timber.d("Skipping hardware audio enhancements on this device")
         }
 
+        aecSource = when {
+            webRtc?.echoCancellation == true -> AudioEffectSource.WEBRTC
+            platformAec -> AudioEffectSource.ANDROID
+            else -> AudioEffectSource.UNAVAILABLE
+        }
+
         Timber.i(
-            "Audio enhancement - AGC: ${agcSource}, NS: ${nsSource}, AEC: ${aecSource}"
+            "Audio enhancement - AGC: ${agcSource}, NS: ${nsSource}, AEC: ${aecSource}" +
+                (if (platformAec && aecSource != AudioEffectSource.ANDROID) " (platform AEC also attached)" else "")
         )
     }
 

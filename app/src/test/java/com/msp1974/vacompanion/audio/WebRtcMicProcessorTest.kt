@@ -76,6 +76,20 @@ class WebRtcMicProcessorTest {
     }
 
     @Test
+    fun feedsOneReferenceFrameBeforeEachCaptureFrame() {
+        val calls = mutableListOf<String>()
+        val reference = EchoReference { 100 * 10_000_000L }
+        val echo = WebRtcMicProcessor.EchoFeed(
+            reference.newReader(),
+            processRender = { _, offset -> calls.add("render $offset"); 0 },
+            setStreamDelay = { 0 },
+        )
+        val processor = WebRtcMicProcessor({ _, offset -> calls.add("capture $offset"); 0 }, {}, echo)
+        processor.process(ShortArray(frame * 2))
+        assertEquals(listOf("render 0", "capture 0", "render $frame", "capture $frame"), calls)
+    }
+
+    @Test
     fun zeroGainReturnsTheSameSamples() {
         val samples = shortArrayOf(100, -200, 300)
         assertArrayEquals(samples, WebRtcMicProcessor.applyGainDb(samples, 0f))

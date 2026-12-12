@@ -248,6 +248,17 @@ class APPConfig @Inject constructor(val context: Context) {
             if (old != value) eventBroadcaster.notifyEvent(Event("suppressWakeSound", old, value))
         }
 
+    // Cancel the echo of this app's own playback (music, Sendspin, spoken replies) in the
+    // microphone, so the wake word is heard while the device is playing. On by default. Stored on
+    // the device; read when the microphone is set up, so a change applies from its next start.
+    var echoCancellation: Boolean
+        get() = this.sharedPrefs.getBoolean("echo_cancellation", true)
+        set(value) {
+            val old = echoCancellation
+            this.sharedPrefs.edit { putBoolean("echo_cancellation", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("echoCancellation", old, value))
+        }
+
     // Send the wake word's own audio at the start of the pipeline, so Home Assistant can check it.
     // Off by default: it needs an integration that tells Home Assistant how long that audio is.
     var sendWakeWordAudio: Boolean
