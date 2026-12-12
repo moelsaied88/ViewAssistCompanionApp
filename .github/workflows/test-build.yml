@@ -54,9 +54,9 @@ jobs:
       - name: Publish as a pre-release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: test-mictest-${{ github.run_number }}
-          name: Wake word audio test build ${{ github.run_number }}
-          body: Test build from the wake-word-preroll branch. Installs next to the released app.
+          tag_name: jarvis-${{ github.run_number }}
+          name: Jarvis build ${{ github.run_number }}
+          body: Build of the wake-word-preroll branch for the Kitchen Portal. Installs next to the released app and updates earlier builds of this package.
           target_commitish: ${{ github.sha }}
           prerelease: true
           files: app/build/outputs/apk/debug/*.apk

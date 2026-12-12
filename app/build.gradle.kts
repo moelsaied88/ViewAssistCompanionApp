@@ -73,7 +73,7 @@ android {
             isMinifyEnabled = false
             // Test builds install next to the released app instead of replacing it.
             applicationIdSuffix = ".mictest"
-            versionNameSuffix = "-mictest"
+            versionNameSuffix = "-jarvis"
             signingConfig = signingConfigs.getByName("testDebug")
             // The test build listens on its own port and sends the wake word audio by default,
             // so it can run on a device next to the released app.
