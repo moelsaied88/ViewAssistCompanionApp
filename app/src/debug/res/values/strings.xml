@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Test build label, so it is easy to tell apart from the store app on the device. -->
+    <string name="app_name">Jarvis Voice (VACA fork)</string>
+</resources>
