@@ -230,6 +230,10 @@ class AudioInRouter(
         } else if (event.eventName == "audioSourceMode") {
             Timber.i("Recording mode changed to ${deviceManager.config.audioSourceMode}, restarting microphone")
             debounceHandler.post { onPreferredMicrophoneChanged() }
+        } else if (event.eventName == "echoCancellation") {
+            // So that switching it off takes AEC3 out at once, for comparing with and without it.
+            Timber.i("Echo cancellation changed to ${deviceManager.config.echoCancellation}, restarting microphone")
+            debounceHandler.post { onPreferredMicrophoneChanged() }
         } else if (event.eventName == "useBothMics") {
             Timber.i("Use both microphones changed to ${deviceManager.config.useBothMics}, restarting microphone")
             debounceHandler.post { onPreferredMicrophoneChanged() }

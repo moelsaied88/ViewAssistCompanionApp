@@ -84,9 +84,11 @@ class MicrophoneInput (
 
     private var aec: AcousticEchoCanceler? = null
 
-    // Null if WebRTC could not be started on this device. The echo cancellation setting is read
-    // here, so a change applies the next time the microphone is set up.
-    private val webRtc: WebRtcMicProcessor? = WebRtcMicProcessor.create(config.echoCancellation)
+    // Null if WebRTC could not be started on this device. Off, the echo cancellation setting
+    // leaves AEC3 out of it entirely (noise suppression and gain control stay on). A change to the
+    // setting restarts the microphone, which starts WebRTC again with or without it.
+    @Volatile
+    private var webRtc: WebRtcMicProcessor? = WebRtcMicProcessor.create(config.echoCancellation)
     private var audioDSP = AudioDSP()
 
     // Owns all microphone device selection, the AudioDeviceCallback, and Bluetooth SCO -
@@ -204,8 +206,21 @@ class MicrophoneInput (
                 it.release()
             }
             audioRecord = null
+            restartWebRtcIfSettingChanged()
             audioRecord = createAudioRecord()
         }
+    }
+
+    // The echo cancellation setting only takes effect when WebRTC is started, so start it again
+    // when the setting no longer matches. Called with audioRecordLock held, before the new
+    // AudioRecord is set up (its effects log reads which echo canceller is in use).
+    private fun restartWebRtcIfSettingChanged() {
+        val current = webRtc ?: return
+        if (current.echoCancellation == config.echoCancellation) return
+        Timber.i("Echo cancellation changed to ${config.echoCancellation}, restarting WebRTC audio processing")
+        webRtc = WebRtcMicProcessor.create(config.echoCancellation)
+        runCatching { current.close() }
+            .onFailure { Timber.w(it, "Error releasing WebRTC audio processing") }
     }
 
     fun readShort(bufferSize: Int = VACAAudioFormat.DEFAULT_BUFFER_SIZE_IN_SHORTS, applyEnhancement: Boolean = true): ShortArray {
@@ -214,6 +229,8 @@ class MicrophoneInput (
         // after the check, throwing and permanently ending the caller's read loop. A mid-swap
         // read now just yields no audio for this frame, same as any other short read.
         val (audioRecord, combiner) = synchronized(audioRecordLock) { this.audioRecord to this.combiner }
+        // One processor for the whole read, even if the setting swaps it meanwhile.
+        val webRtc = this.webRtc
         if (audioRecord == null) return ShortArray(0)
         // Recording both microphones: twice the samples (interleaved), combined back to bufferSize
         // mono samples, so every frame from here on is exactly what a 1-channel read gives.

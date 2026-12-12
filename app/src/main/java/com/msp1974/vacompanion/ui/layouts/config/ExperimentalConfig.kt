@@ -19,7 +19,7 @@ fun experimentalConfig(vm: VAViewModel): ConfigSection {
                 Icons.Default.MicOff, key = "suppress_wake_sound",
                 get = { c.suppressWakeSound }, set = { c.suppressWakeSound = it }),
             ConfigItem.Toggle(VOICE, "Echo cancellation",
-                "Take the sound this device is playing itself (music, Sendspin, spoken replies) out of what the microphone hears, so the wake word works while it plays. Applies the next time the microphone starts",
+                "Take the sound this device is playing itself (music, Sendspin, spoken replies) out of what the microphone hears, so the wake word works while it plays. Off, only noise suppression and gain control are applied. The microphone restarts when you change it",
                 Icons.Default.SurroundSound, key = "echo_cancellation",
                 get = { c.echoCancellation }, set = { c.echoCancellation = it }),
             ConfigItem.Toggle(VOICE, "Interrupt with wake word",
