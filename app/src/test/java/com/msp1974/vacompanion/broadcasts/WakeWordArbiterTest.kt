@@ -295,4 +295,58 @@ class WakeWordArbiterTest {
         assertNull(arbiter.lateVerdict("computer"))
         assertTrue(arbiter.lateVerdict("hey_jarvis") != null)
     }
+
+    // ---- which rule chose
+
+    private fun rule(vararg contenders: Contender, lastHandler: String? = null) =
+        WakeWordArbiter.pickWithRule(contenders.toList(), lastHandler)?.rule
+
+    @Test
+    fun theRuleSaysWhyTheWinnerWasPicked() {
+        assertEquals(WakeWordArbiter.Rule.ONLY_ONE_HEARD, rule(device("a", -30f)))
+        assertEquals(WakeWordArbiter.Rule.ONLY_ONE_HEARD, rule(device("a", -30f), nearMiss("b", -31f)))
+        assertEquals(WakeWordArbiter.Rule.LOUDEST_BY_MARGIN, rule(device("a", -30f), device("b", -36f)))
+        assertEquals(WakeWordArbiter.Rule.NEAR_MISS_LOUDEST, rule(device("a", -40f), nearMiss("b", -30f)))
+        assertEquals(WakeWordArbiter.Rule.LAST_HANDLER, rule(device("a", -30f), device("b", -31f), lastHandler = "b"))
+        assertEquals(WakeWordArbiter.Rule.SCORE, rule(device("a", -30f, score = 0.7f), device("b", -31f, score = 0.9f)))
+        assertEquals(WakeWordArbiter.Rule.ID, rule(device("a", -30f), device("b", -31f)))
+    }
+
+    @Test
+    fun aRespondingDeviceWinsByTheRespondingRuleUnlessAnotherIsMuchLouder() {
+        assertEquals(
+            WakeWordArbiter.Rule.RESPONDING_MARGIN,
+            rule(device("a", -36f, responding = true), device("b", -30f)),
+        )
+        assertEquals(
+            WakeWordArbiter.Rule.LOUDEST_BY_MARGIN,
+            rule(device("a", -45f, responding = true), device("b", -30f)),
+        )
+        // Without levels the responding device always gets it.
+        assertEquals(WakeWordArbiter.Rule.RESPONDING_MARGIN, rule(device("a", null, responding = true), device("b", null)))
+        // Two responding: the usual rules choose between them.
+        assertEquals(
+            WakeWordArbiter.Rule.LOUDEST_BY_MARGIN,
+            rule(device("a", -30f, responding = true), device("b", -40f, responding = true), device("c", -35f)),
+        )
+    }
+
+    @Test
+    fun theRuleAlwaysGoesWithTheSameWinnerAsPick() {
+        val cases = listOf(
+            listOf(device("a", -30f), device("b", -36f)),
+            listOf(device("a", -30f), device("b", -31f)),
+            listOf(device("a", -40f), nearMiss("b", -30f)),
+            listOf(device("a", -36f, responding = true), device("b", -30f)),
+        )
+        for (c in cases) {
+            assertEquals(WakeWordArbiter.pick(c, "b")?.id, WakeWordArbiter.pickWithRule(c, "b")?.contender?.id)
+        }
+        assertNull(WakeWordArbiter.pickWithRule(listOf(nearMiss("a", -30f)), null))
+    }
+
+    @Test
+    fun theDecisionCarriesItsRule() {
+        assertEquals(WakeWordArbiter.Rule.LOUDEST_BY_MARGIN, decide(device("a", -30f), device("b", -36f))?.rule)
+    }
 }

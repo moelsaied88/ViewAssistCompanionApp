@@ -47,7 +47,27 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
         val near: Boolean = false,
     )
 
-    class Decision(val winnerId: String, val winner: Contender)
+    /** Which of the rules in the class notes picked the winner. [key] is the name sent to Home Assistant. */
+    enum class Rule(val key: String) {
+        /** Only one device heard the wake word, so there was nothing to choose. */
+        ONLY_ONE_HEARD("only_one_heard"),
+        /** A near miss that was the loudest of everyone by [LEVEL_MARGIN_DB]. */
+        NEAR_MISS_LOUDEST("near_miss_loudest"),
+        /** Rule 0: it was responding, and nobody heard it [RESPONDING_MARGIN_DB] louder. */
+        RESPONDING_MARGIN("responding_margin"),
+        /** Rule 1: the loudest by [LEVEL_MARGIN_DB]. */
+        LOUDEST_BY_MARGIN("loudest_by_margin"),
+        /** Rule 2: it last handled this wake word. */
+        LAST_HANDLER("last_handler"),
+        /** Rule 3: the highest wake word score. */
+        SCORE("score"),
+        /** Rule 4: the lowest device id. */
+        ID("id"),
+    }
+
+    class Picked(val contender: Contender, val rule: Rule)
+
+    class Decision(val winnerId: String, val winner: Contender, val rule: Rule = Rule.ID)
 
     private class Handled(val sender: String, val at: Long)
     private class Decided(val winnerId: String, val at: Long)
@@ -64,11 +84,12 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
         if (contenders.isEmpty()) return null
         val now = clock()
         val handler = lastHandler[group]?.takeIf { now - it.at <= LAST_HANDLER_MEMORY_MS }?.sender
-        val best = pick(contenders, handler) ?: return null
+        val picked = pickWithRule(contenders, handler) ?: return null
+        val best = picked.contender
         // A device that interrupted its response didn't answer anything new.
         if (!best.responding) lastHandler[group] = Handled(best.sender, now)
         lastDecision[group] = Decided(best.id, now)
-        return Decision(best.id, best)
+        return Decision(best.id, best, picked.rule)
     }
 
     /**
@@ -105,7 +126,11 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
         const val LATE_ARRIVAL_MS = 600L
 
         /** Applies the rules above. Null if nobody should answer. */
-        fun pick(contenders: List<Contender>, lastHandler: String?): Contender? {
+        fun pick(contenders: List<Contender>, lastHandler: String?): Contender? =
+            pickWithRule(contenders, lastHandler)?.contender
+
+        /** Applies the rules above and says which one chose. Null if nobody should answer. */
+        fun pickWithRule(contenders: List<Contender>, lastHandler: String?): Picked? {
             // A near miss doesn't count once the same device has reported the wake word itself.
             val heard = contenders.filterNot { it.near }
             if (heard.isEmpty()) return null
@@ -118,9 +143,10 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
                 val all = heard + nearMisses
                 val loudest = all.maxBy { it.levelDb!! }
                 if (loudest.near && all.none { it !== loudest && it.levelDb!! >= loudest.levelDb!! - LEVEL_MARGIN_DB }) {
-                    return loudest
+                    return Picked(loudest, Rule.NEAR_MISS_LOUDEST)
                 }
             }
+            if (heard.size == 1) return Picked(heard.first(), Rule.ONLY_ONE_HEARD)
 
             // Rule 0: a device that is responding gets the wake word, unless another heard it much louder.
             val responding = heard.filter { it.responding }
@@ -138,9 +164,14 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
             } else {
                 candidates
             }
-            if (usable.size == 1) return usable.first()
-            usable.firstOrNull { it.sender == lastHandler }?.let { return it }
-            return usable.maxWith(compareBy<Contender> { it.score }.thenByDescending { it.sender })
+            if (usable.size == 1) {
+                // Several heard it, so one candidate means being the only one responding settled it.
+                return Picked(usable.first(), if (candidates.size == 1) Rule.RESPONDING_MARGIN else Rule.LOUDEST_BY_MARGIN)
+            }
+            usable.firstOrNull { it.sender == lastHandler }?.let { return Picked(it, Rule.LAST_HANDLER) }
+            val best = usable.maxWith(compareBy<Contender> { it.score }.thenByDescending { it.sender })
+            val scoreDecided = usable.none { it !== best && it.score >= best.score }
+            return Picked(best, if (scoreDecided) Rule.SCORE else Rule.ID)
         }
     }
 }

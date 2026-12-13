@@ -712,6 +712,12 @@ class APPConfig @Inject constructor(val context: Context) {
         get() = this.sharedPrefs.getBoolean("wake_word_arbitration", true)
         set(value) = this.sharedPrefs.edit { putBoolean("wake_word_arbitration", value) }
 
+    // Whether each wake word vote this device sees (who answered and why) is sent to Home
+    // Assistant for its "Last wake vote" sensor. On unless turned off.
+    var wakeVoteReport: Boolean
+        get() = this.sharedPrefs.getBoolean("wake_vote_report", true)
+        set(value) = this.sharedPrefs.edit { putBoolean("wake_vote_report", value) }
+
     var sendspinOverlayEnabled: Boolean
         get() = this.sharedPrefs.getBoolean("sendspin_overlay_enabled", false)
         set(value) = this.sharedPrefs.edit { putBoolean("sendspin_overlay_enabled", value) }
@@ -846,6 +852,7 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["sendspin_preferred_server"]?.jsonPrimitive?.contentOrNull?.let { sendspinPreferredServer = it }
         settings["sendspin_overlay_enabled"]?.jsonPrimitive?.booleanOrNull?.let { sendspinOverlayEnabled = it }
         settings["wake_word_arbitration"]?.jsonPrimitive?.booleanOrNull?.let { wakeWordArbitrationEnabled = it }
+        settings["wake_vote_report"]?.jsonPrimitive?.booleanOrNull?.let { wakeVoteReport = it }
         settings["bluetooth_proxy_enabled"]?.jsonPrimitive?.booleanOrNull?.let { bluetoothProxyEnabled = it }
         settings["camera_rotation_offset"]?.jsonPrimitive?.intOrNull?.let { cameraRotationOffset = it }
         settings["camera_mirror"]?.jsonPrimitive?.booleanOrNull?.let { cameraMirror = it }
