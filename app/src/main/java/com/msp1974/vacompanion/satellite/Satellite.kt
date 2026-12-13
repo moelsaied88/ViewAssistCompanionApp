@@ -8,6 +8,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.media3.common.Player
 import androidx.core.net.toUri
 import com.msp1974.vacompanion.audio.AudioDSP
@@ -24,6 +25,9 @@ import com.msp1974.vacompanion.data.AvailableWakeSounds
 import com.msp1974.vacompanion.device.camera.CameraAvailability
 import com.msp1974.vacompanion.device.camera.MotionDetector
 import com.msp1974.vacompanion.device.DeviceManager
+import com.msp1974.vacompanion.device.FacePresence
+import com.msp1974.vacompanion.device.ReplyVolume
+import com.msp1974.vacompanion.device.WakeVoice
 import com.msp1974.vacompanion.device.VolumeObserver
 import com.msp1974.vacompanion.ui.DiagnosticInfo
 import com.msp1974.vacompanion.audio.AudioInRouter
@@ -498,6 +502,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     scope.launch { answerNearMiss(broadcast, detection, levelDb) }
                 }
 
+                override fun closeTalkAllowed(): Boolean =
+                    !config.isMuted && !isResponding() && !arbitratingWakeWord && audioPipeline == null &&
+                        !mediaManager.alarmPlayer.isSounding()
+
                 override suspend fun onStopWordDetected(detection: WakeWordEngineProvider.WakeWordDetection) {
                     Timber.d("Stop word detected: $detection")
                     handleStopWord()
@@ -774,6 +782,13 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 config.screenSaver = false
             }
             audioLogManager.onWakeWordDetected(detection.timestamp, detection.wakeWord, detection.score, level)
+            // For "whisper back": how loud the wake word was, and how far away the face seen then.
+            if (spoken && level != null && config.wakeLevelCalibrated) {
+                val heardAt = SystemClock.elapsedRealtime()
+                WakeVoice.record(heardAt, level, FacePresence.recentFaceHeight(heardAt)?.let { ReplyVolume.distanceFromFaceHeight(it) })
+            } else {
+                WakeVoice.clear()
+            }
             // Someone else's request just started on another device, so this one is a different
             // person (another room, say). Home Assistant would refuse it as a repeat of that wake
             // word, so it goes in under a name of its own.

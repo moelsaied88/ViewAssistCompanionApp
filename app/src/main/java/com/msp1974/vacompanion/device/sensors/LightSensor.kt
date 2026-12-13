@@ -8,6 +8,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.SensorManager.SENSOR_DELAY_NORMAL
+import com.msp1974.vacompanion.device.AmbientLight
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -69,6 +70,8 @@ class LightSensor(context: Context) : Sensor, SensorEventListener {
 
     override fun onSensorChanged(event: SensorEvent?) {
         val value = event?.values?.get(0) ?: return
+        // Every reading, for close talk in the dark; what follows only decides what HA is sent.
+        AmbientLight.record(value)
         val delta = abs(value - sensorLastValue)
         val threshold = if (sensorLastValue >= 0) sensorLastValue * UPDATE_PERCENTAGE else -1f
 

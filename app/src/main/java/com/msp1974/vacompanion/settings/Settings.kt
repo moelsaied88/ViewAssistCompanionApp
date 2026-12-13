@@ -15,6 +15,7 @@ import androidx.preference.PreferenceManager
 import androidx.core.content.edit
 import com.google.android.gms.common.util.ClientLibraryUtils.getPackageInfo
 import com.msp1974.vacompanion.data.AvailableAlarm
+import com.msp1974.vacompanion.device.CloseTalkInDark
 import com.msp1974.vacompanion.data.AvailableWakeSound
 import com.msp1974.vacompanion.utils.Event
 import com.msp1974.vacompanion.utils.EventNotifier
@@ -511,6 +512,40 @@ class APPConfig @Inject constructor(val context: Context) {
             if (old != new) eventBroadcaster.notifyEvent(Event("replyVolumeRange", old, new))
         }
 
+    // "Close talk in the dark": in a dark room (light sensor), a wake word score just under the
+    // threshold counts when it was as loud as only someone right next to the device makes it
+    // ([closeTalkMinLevel]). Needs a calibrated microphone. On by default.
+    var closeTalkInDark: Boolean
+        get() = this.sharedPrefs.getBoolean("close_talk_in_dark", true)
+        set(value) {
+            val old = closeTalkInDark
+            this.sharedPrefs.edit { putBoolean("close_talk_in_dark", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("closeTalkInDark", old, value))
+        }
+
+    // The lowest calibrated mic level, in dB, that counts as close for [closeTalkInDark]. A normal
+    // voice at arm's length is -30 dB once calibrated; closer to 0 is louder, so stricter.
+    var closeTalkMinLevel: Int
+        get() = this.sharedPrefs.getInt("close_talk_min_level", CloseTalkInDark.DEFAULT_MIN_LEVEL_DB)
+            .coerceIn(CloseTalkInDark.MIN_LEVEL_SETTING_DB, CloseTalkInDark.MAX_LEVEL_SETTING_DB)
+        set(value) {
+            val old = closeTalkMinLevel
+            val new = value.coerceIn(CloseTalkInDark.MIN_LEVEL_SETTING_DB, CloseTalkInDark.MAX_LEVEL_SETTING_DB)
+            this.sharedPrefs.edit { putInt("close_talk_min_level", new) }
+            if (old != new) eventBroadcaster.notifyEvent(Event("closeTalkMinLevel", old, new))
+        }
+
+    // "Whisper back": a wake word said softly gets a softer reply. Only ever lowers the reply's own
+    // playback volume, on top of [replyVolumeByDistance] and its night rule. Needs a calibrated
+    // microphone. On by default.
+    var whisperBack: Boolean
+        get() = this.sharedPrefs.getBoolean("whisper_back", true)
+        set(value) {
+            val old = whisperBack
+            this.sharedPrefs.edit { putBoolean("whisper_back", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("whisperBack", old, value))
+        }
+
     var enableMotionDetection: Boolean by Delegates.observable(false) { property, oldValue, newValue ->
         onValueChangedListener(property, oldValue, newValue)
     }
@@ -826,6 +861,9 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["wake_on_approach"]?.jsonPrimitive?.booleanOrNull?.let { wakeOnApproach = it }
         settings["reply_volume_by_distance"]?.jsonPrimitive?.booleanOrNull?.let { replyVolumeByDistance = it }
         settings["reply_volume_range"]?.jsonPrimitive?.floatOrNull?.let { replyVolumeRange = it.roundToInt() }
+        settings["close_talk_in_dark"]?.jsonPrimitive?.booleanOrNull?.let { closeTalkInDark = it }
+        settings["close_talk_min_level"]?.jsonPrimitive?.floatOrNull?.let { closeTalkMinLevel = it.roundToInt() }
+        settings["whisper_back"]?.jsonPrimitive?.booleanOrNull?.let { whisperBack = it }
         settings["send_wake_word_audio"]?.jsonPrimitive?.booleanOrNull?.let { sendWakeWordAudio = it }
         settings["mic_min_level"]?.jsonPrimitive?.intOrNull?.let { micMinLevel = it }
         settings["quick_actions"]?.jsonPrimitive?.booleanOrNull?.let { enableQuickActions = it }

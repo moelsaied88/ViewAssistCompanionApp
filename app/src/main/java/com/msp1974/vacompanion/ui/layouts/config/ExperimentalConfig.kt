@@ -4,6 +4,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import com.msp1974.vacompanion.audio.EchoCancellerMode
 import com.msp1974.vacompanion.audio.MicGate
+import com.msp1974.vacompanion.device.CloseTalkInDark
 import com.msp1974.vacompanion.settings.APPConfig
 import com.msp1974.vacompanion.ui.VAViewModel
 import kotlin.math.roundToInt
@@ -117,6 +118,20 @@ fun experimentalConfig(vm: VAViewModel): ConfigSection {
                 min = 0, max = APPConfig.MAX_REPLY_VOLUME_RANGE, step = 5, unit = "%",
                 get = { c.replyVolumeRange }, set = { c.replyVolumeRange = it })
                 .enabledWhen { c.replyVolumeByDistance },
+            ConfigItem.Toggle(CAMERA, "Whisper back",
+                "When you say the wake word softly, the assistant's spoken reply is softer too. Only ever lowers the reply, never a device volume. With a face in view, soft means quieter than a normal voice from that distance; at night with nobody in view, the reply drops by a quarter at most. Needs the microphone calibration",
+                Icons.Default.GraphicEq, key = "whisper_back",
+                get = { c.whisperBack }, set = { c.whisperBack = it }),
+            ConfigItem.Toggle(CAMERA, "Close talk in the dark",
+                "In a dark room the camera can't see you looking at this device. So when the room is dark and the wake word is said from right next to this device, it counts even if it scored a little under the detection threshold. Other devices that heard it louder still answer instead. Needs the microphone calibration and a light sensor",
+                Icons.Default.Visibility, key = "close_talk_in_dark",
+                get = { c.closeTalkInDark }, set = { c.closeTalkInDark = it }),
+            ConfigItem.IntValue(CAMERA, "Close talk level",
+                "How loud the wake word must be to count as said from right next to this device, in dB on the calibrated scale where a normal voice at arm's length is -30. Closer to 0 is louder, so fewer false wakes",
+                Icons.Default.Tune, key = "close_talk_min_level",
+                min = CloseTalkInDark.MIN_LEVEL_SETTING_DB, max = CloseTalkInDark.MAX_LEVEL_SETTING_DB, unit = " dB",
+                get = { c.closeTalkMinLevel }, set = { c.closeTalkMinLevel = it })
+                .enabledWhen { c.closeTalkInDark },
         )
     )
 }

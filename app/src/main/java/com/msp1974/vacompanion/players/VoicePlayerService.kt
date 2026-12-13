@@ -18,6 +18,7 @@ import com.msp1974.vacompanion.audio.PlaybackLead
 import com.msp1974.vacompanion.device.DeviceManager
 import com.msp1974.vacompanion.device.FacePresence
 import com.msp1974.vacompanion.device.ReplyVolume
+import com.msp1974.vacompanion.device.WakeVoice
 import com.msp1974.vacompanion.utils.Event
 import com.msp1974.vacompanion.utils.EventListener
 import dagger.hilt.android.AndroidEntryPoint
@@ -219,14 +220,21 @@ class VoicePlayerService : Service(), EventListener {
      * loudness enhancer on the track. Never louder than full volume, nor than usual at night.
      */
     private fun applyReplyVolume(track: AudioTrack) {
-        if (!config.replyVolumeByDistance) return
+        if (!config.replyVolumeByDistance && !config.whisperBack) return
         try {
-            val faceHeight = FacePresence.recentFaceHeight(SystemClock.elapsedRealtime())
+            val now = SystemClock.elapsedRealtime()
+            val byDistance = config.replyVolumeByDistance
+            val faceHeight = if (byDistance) FacePresence.recentFaceHeight(now) else null
             val distance = faceHeight?.let { ReplyVolume.distanceFromFaceHeight(it) }
+            val hour = LocalTime.now().hour
+            // "Whisper back": softer for a wake word said softly, by its level and the face seen then.
+            val wake = if (config.whisperBack) WakeVoice.recent(now) else null
+            val whisper = ReplyVolume.whisperFactor(wake?.levelDb, wake?.distanceM, ReplyVolume.isNight(hour))
             // Replies play as notifications (see audioAttributes), so this is their volume.
             val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_NOTIFICATION)
             val level = if (max > 0) audioManager.getStreamVolume(AudioManager.STREAM_NOTIFICATION).toFloat() / max else 0f
-            val choice = ReplyVolume.choose(distance, config.replyVolumeRange / 100f, level, LocalTime.now().hour)
+            val range = if (byDistance) config.replyVolumeRange / 100f else 0f
+            val choice = ReplyVolume.choose(distance, range, level, hour, whisper)
             if (choice.gain < 1f) {
                 track.setVolume(choice.gain)
                 volume = choice.gain
@@ -242,7 +250,9 @@ class VoicePlayerService : Service(), EventListener {
                     throw e
                 }
             }
-            val seen = if (faceHeight != null && distance != null) {
+            val seen = if (!byDistance) {
+                "reply volume by distance is off"
+            } else if (faceHeight != null && distance != null) {
                 "face %d%% of the height, about %.1f m".format((faceHeight * 100).roundToInt(), distance)
             } else {
                 "no face seen in the last ${FacePresence.MAX_AGE_MS / 1000} s"
@@ -250,6 +260,8 @@ class VoicePlayerService : Service(), EventListener {
             val notes = buildList {
                 if (choice.night && choice.wanted > 1f) add("night, not louder")
                 if (choice.cappedAtFull) add("capped at full volume")
+                if (choice.whisper < 1f && wake != null) add("whisper back x%.2f: wake word at %.1f dB, %s".format(
+                    choice.whisper, wake.levelDb, wake.distanceM?.let { "about %.1f m".format(it) } ?: "nobody seen"))
             }.joinToString(", ").let { if (it.isEmpty()) "" else " ($it)" }
             Timber.i("ReplyVolume: %s, voice volume %d%%, reply at %d%% of it%s".format(
                 seen, (level * 100).roundToInt(), (choice.gain * 100).roundToInt(), notes))

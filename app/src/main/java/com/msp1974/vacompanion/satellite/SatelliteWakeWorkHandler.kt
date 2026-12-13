@@ -6,6 +6,8 @@ import com.msp1974.vacompanion.audio.AudioThreads
 import com.msp1974.vacompanion.audio.MicLevelMonitor
 import com.msp1974.vacompanion.audio.MicrophoneAudioStream
 import com.msp1974.vacompanion.broadcasts.BroadcastSender
+import com.msp1974.vacompanion.device.AmbientLight
+import com.msp1974.vacompanion.device.CloseTalkInDark
 import com.msp1974.vacompanion.device.DeviceManager
 import com.msp1974.vacompanion.utils.FirebaseManager
 import com.msp1974.vacompanion.utils.Permissions
@@ -42,6 +44,10 @@ interface IWakeWordHandler {
     // The score came close to the threshold without reaching it (see NearMissGate), with the
     // calibrated mic level. Only while no reply is playing.
     suspend fun onNearMiss(detection: WakeWordEngineProvider.WakeWordDetection, levelDb: Float?) {}
+
+    // "Close talk in the dark" (see CloseTalkInDark): whether a score just under the threshold may
+    // count as the wake word right now. False while muted, responding or already deciding.
+    fun closeTalkAllowed(): Boolean = false
 
     suspend fun onStopWordDetected(detection: WakeWordEngineProvider.WakeWordDetection)
 
@@ -230,6 +236,16 @@ abstract class SatelliteWakeWorkHandler(
                             if (outcome == DetectionRearmGate.Outcome.RESIDUAL && rearmGate.suppressed(wakeWordId) == 1) {
                                 Timber.i("Ignoring the rest of the ${it.detection.wakeWord} detection already acted on (score ${it.detection.score}); further frames are not logged")
                             }
+                            // Close talk in the dark: a score just under the threshold, from very close
+                            // in a dark room, is the wake word. It goes on as any detection does (same
+                            // cooldown, same arbitration), so it is not also reported as a near miss.
+                            val closeTalk = margin == null && outcome == DetectionRearmGate.Outcome.NOT_A_DETECTION &&
+                                closeTalkWake(it.detection, threshold)
+                            if (closeTalk) {
+                                nearMissGate.onDetected(wakeWordId, System.currentTimeMillis())
+                                detectionCooldowns[wakeWordId] = System.currentTimeMillis()
+                                wakeWordDetected(it.detection)
+                            } else
                             if (margin == null && outcome != DetectionRearmGate.Outcome.RESIDUAL && !config.wakeLevelCalibration.isActive &&
                                 nearMissGate.onScore(wakeWordId, it.detection.score, threshold, System.currentTimeMillis())
                             ) {
@@ -320,6 +336,30 @@ abstract class SatelliteWakeWorkHandler(
                 onEngineFailure(e)
             }
         }
+    }
+
+    /**
+     * "Close talk in the dark": whether [detection], whose score is under [threshold], counts as the
+     * wake word (see [CloseTalkInDark]). The cheap checks come first, as this runs on every score.
+     * Only on a calibrated microphone, as the level means nothing otherwise, and not within the
+     * cooldown of the last detection.
+     */
+    private fun closeTalkWake(detection: WakeWordEngineProvider.WakeWordDetection, threshold: Float): Boolean {
+        val score = detection.score
+        if (score >= threshold || score < CloseTalkInDark.floor(threshold)) return false
+        if (!config.closeTalkInDark || !config.wakeLevelCalibrated || config.wakeLevelCalibration.isActive) return false
+        val lux = AmbientLight.lux()
+        if (!CloseTalkInDark.isDark(lux)) return false
+        val last = detectionCooldowns[detection.wakeWordId]
+        if (last != null && System.currentTimeMillis() - last < detectionCooldownMs) return false
+        if (!closeTalkAllowed()) return false
+        val level = MicLevelMonitor.calibrated(
+            microphone.level.peakDbfs(MicLevelMonitor.WAKE_WORD_WINDOW_MS), config.wakeLevelOffsetDb
+        )
+        if (!CloseTalkInDark.isWake(score, threshold, level, lux, config.closeTalkMinLevel.toFloat())) return false
+        Timber.i("Close talk in the dark: ${detection.wakeWord} score %.2f under threshold %.2f counts (mic level %.1f dB, %.1f lux)".format(
+            score, threshold, level, lux))
+        return true
     }
 
     fun terminateWakeWordDetection() {
