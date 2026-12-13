@@ -512,9 +512,10 @@ abstract class SatelliteAudioPipeline(
             return
         }
 
-        // A follow-up with nothing said: someone or something made a noise, nobody asked anything.
-        if (isFollowUp && code in NO_SPEECH_ERROR_CODES) {
-            Timber.i("FollowUp: Home Assistant heard no words ($code), ending quietly")
+        // Nothing said: after a follow-up, someone or something made a noise; after a wake word,
+        // it was likely a false wake. Either way nobody asked anything, so no error sound.
+        if (code in NO_SPEECH_ERROR_CODES && (isFollowUp || config.quietWhenNothingSaid)) {
+            Timber.i("${if (isFollowUp) "FollowUp" else "Pipeline"}: Home Assistant heard no words ($code), ending quietly")
             shouldContinueConversation = false
             sendMessage(buildAudioStopMessage())
             pipelineRunning.complete(PipelineEndReason.NO_SPEECH)

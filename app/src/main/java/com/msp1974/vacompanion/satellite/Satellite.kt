@@ -746,12 +746,25 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             // takes effect from here, so a change needs no restart.
             syncPreRoll()
             val spoken = detection.wakeWordId != "manual_wake"
-            buffer = (kept ?: if (spoken && preRoll.isRunning) DetectionBuffer(preRoll)
+            // A detection this device is sure of skips Home Assistant's check: no wake word audio
+            // goes with it, so the request is ready sooner. Borderline ones are still checked.
+            val check = WakeCheckPolicy.needsCheck(
+                config.skipWakeCheckWhenSure, detection.score, config.wakeWordThreshold,
+                closeFaceLooking = config.lookToTalkActiveThreshold != null,
+            )
+            if (spoken && kept == null && preRoll.isRunning && !check) {
+                Timber.i("Wake word sure (score=${detection.score}, threshold=${config.wakeWordThreshold}, face=${config.lookToTalkActiveThreshold != null}), skipping Home Assistant's check")
+            }
+            buffer = (kept ?: if (spoken && check && preRoll.isRunning) DetectionBuffer(preRoll)
                 else DetectionBuffer(microphone.audio, scope)).also { detectionBuffer = it }
             // The device's own music goes down now, so the command is heard over it; it comes
             // back up when the pipeline ends, or below if this device doesn't answer.
             LocalWakeDuck.hold(config)
-            playWakeWordDetectionSound()
+            // With "chime only when answering", the sound waits until this device has won, so a
+            // device that doesn't answer stays silent.
+            val chimeNow = !config.chimeOnlyWhenAnswering
+            if (chimeNow) playWakeWordDetectionSound()
+            val arbitrationStart = System.currentTimeMillis()
 
             val won = VacaUdpBroadcast.instance?.arbitrateWakeWord(
                 detection.score,
@@ -761,6 +774,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             if (!won) {
                 Timber.i("Another device is nearer to the speaker, not starting audio pipeline")
                 return
+            }
+            if (!chimeNow) {
+                // Once the devices took a while to agree, the person is likely already speaking:
+                // the sound plays without turning the microphone down, so their words aren't lost.
+                val late = System.currentTimeMillis() - arbitrationStart > LATE_CHIME_MS
+                playWakeWordDetectionSound(suppressMic = !late)
             }
 
             if (audioPipeline != null) {
@@ -793,13 +812,13 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         }
     }
 
-    suspend fun playWakeWordDetectionSound() {
+    suspend fun playWakeWordDetectionSound(suppressMic: Boolean = true) {
         if (config.wakeWordSound != "none") {
             try {
                 val soundUri = currentWakeWordSoundUri ?: resolveWakeSoundUri(config.wakeWordSound)
 
                 if (soundUri != null) {
-                    if (config.suppressWakeSound) {
+                    if (config.suppressWakeSound && suppressMic) {
                         // Undispatched, so the microphone is already turned down by the time the
                         // sound plays; it comes back up when the player reports the sound ended.
                         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -1434,6 +1453,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         const val EVENT_ASSIST_LISTENING = "assistListening"
 
         private const val AUDIO_DEVICE_DEBOUNCE_MS = 1000L
+
+        // With "chime only when answering": a wake sound later than this after the wake word plays
+        // without turning the microphone down, as the person is likely already speaking.
+        private const val LATE_CHIME_MS = 150L
 
         // Bounds on automatic recovery after the wake word engine fails on its own - see
         // handleWakeWordEngineFailure().

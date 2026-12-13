@@ -331,6 +331,37 @@ class APPConfig @Inject constructor(val context: Context) {
             if (old != value) eventBroadcaster.notifyEvent(Event("sendWakeWordAudio", old, value))
         }
 
+    // Skip Home Assistant's check of the wake word when this device is sure of it (see
+    // WakeCheckPolicy): Jarvis is ready about 2 s sooner. Borderline detections are still checked.
+    // On by default.
+    var skipWakeCheckWhenSure: Boolean
+        get() = this.sharedPrefs.getBoolean("skip_wake_check_when_sure", true)
+        set(value) {
+            val old = skipWakeCheckWhenSure
+            this.sharedPrefs.edit { putBoolean("skip_wake_check_when_sure", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("skipWakeCheckWhenSure", old, value))
+        }
+
+    // Play the wake sound only on the device that answers, once the devices that heard the wake
+    // word have agreed which one that is, so the others stay silent. On by default.
+    var chimeOnlyWhenAnswering: Boolean
+        get() = this.sharedPrefs.getBoolean("chime_only_when_answering", true)
+        set(value) {
+            val old = chimeOnlyWhenAnswering
+            this.sharedPrefs.edit { putBoolean("chime_only_when_answering", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("chimeOnlyWhenAnswering", old, value))
+        }
+
+    // End quietly, with no error sound, when the wake word was heard but nobody said anything
+    // after it (a false wake). On by default.
+    var quietWhenNothingSaid: Boolean
+        get() = this.sharedPrefs.getBoolean("quiet_when_nothing_said", true)
+        set(value) {
+            val old = quietWhenNothingSaid
+            this.sharedPrefs.edit { putBoolean("quiet_when_nothing_said", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("quietWhenNothingSaid", old, value))
+        }
+
     // Light up the edges of the screen while the device listens to the user, so a follow-up
     // question (listened for without the wake word) is easy to see. On by default. Stored on the
     // device; the change shows at once (the shared preference change is broadcast by its key).
@@ -827,6 +858,9 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["reply_volume_by_distance"]?.jsonPrimitive?.booleanOrNull?.let { replyVolumeByDistance = it }
         settings["reply_volume_range"]?.jsonPrimitive?.floatOrNull?.let { replyVolumeRange = it.roundToInt() }
         settings["send_wake_word_audio"]?.jsonPrimitive?.booleanOrNull?.let { sendWakeWordAudio = it }
+        settings["skip_wake_check_when_sure"]?.jsonPrimitive?.booleanOrNull?.let { skipWakeCheckWhenSure = it }
+        settings["chime_only_when_answering"]?.jsonPrimitive?.booleanOrNull?.let { chimeOnlyWhenAnswering = it }
+        settings["quiet_when_nothing_said"]?.jsonPrimitive?.booleanOrNull?.let { quietWhenNothingSaid = it }
         settings["mic_min_level"]?.jsonPrimitive?.intOrNull?.let { micMinLevel = it }
         settings["quick_actions"]?.jsonPrimitive?.booleanOrNull?.let { enableQuickActions = it }
         settings["custom_files"]?.let { customFiles = it }
