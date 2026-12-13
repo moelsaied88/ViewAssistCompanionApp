@@ -30,4 +30,18 @@ class ListeningIndicator(private val onChange: (Boolean) -> Unit) {
             onChange(false)
         }
     }
+
+    companion object {
+        /**
+         * Whether a pipeline at [stage], started by [startMode], shows the listening glow. After
+         * the wake word it shows at once, like a Nest speaker, while Home Assistant checks the
+         * wake word again: the speech is kept meanwhile, and a "no" from that check ends the
+         * pipeline, which turns the glow off. Otherwise only while Home Assistant is listening.
+         */
+        fun showsListening(stage: PipelineStage, startMode: PipelineStartMode): Boolean = when (stage) {
+            PipelineStage.LISTENING, PipelineStage.VOICE_STARTED -> true
+            PipelineStage.STARTING, PipelineStage.STARTED -> startMode == PipelineStartMode.WAKE_WORD_DETECTED
+            else -> false
+        }
+    }
 }

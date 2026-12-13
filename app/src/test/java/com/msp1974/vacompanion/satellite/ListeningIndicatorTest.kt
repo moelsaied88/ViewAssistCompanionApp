@@ -51,4 +51,21 @@ class ListeningIndicatorTest {
         indicator.clear()
         assertEquals(listOf(true, false), changes)
     }
+
+    @Test
+    fun aWakeWordShowsTheGlowBeforeHomeAssistantSaysListen() {
+        val wake = PipelineStartMode.WAKE_WORD_DETECTED
+        assertEquals(true, ListeningIndicator.showsListening(PipelineStage.STARTED, wake))
+        assertEquals(true, ListeningIndicator.showsListening(PipelineStage.LISTENING, wake))
+        assertEquals(false, ListeningIndicator.showsListening(PipelineStage.VOICE_STOPPED, wake))
+        assertEquals(false, ListeningIndicator.showsListening(PipelineStage.ENDED, wake))
+    }
+
+    @Test
+    fun otherPipelinesShowTheGlowOnlyWhileHomeAssistantListens() {
+        val followUp = PipelineStartMode.CONTINUE_CONVERSATION
+        assertEquals(false, ListeningIndicator.showsListening(PipelineStage.STARTED, followUp))
+        assertEquals(true, ListeningIndicator.showsListening(PipelineStage.LISTENING, followUp))
+        assertEquals(false, ListeningIndicator.showsListening(PipelineStage.STARTED, PipelineStartMode.START_STREAM_TTS))
+    }
 }

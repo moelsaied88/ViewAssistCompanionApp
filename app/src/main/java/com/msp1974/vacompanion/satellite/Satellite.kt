@@ -863,7 +863,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             override fun onStateChange(state: PipelineStage) {
                 Timber.d("Audio pipeline state: $state")
                 // Safe for a replaced pipeline too: only the one that turned it on can turn it off.
-                listeningIndicator.update(pipelineId, state == PipelineStage.LISTENING || state == PipelineStage.VOICE_STARTED)
+                listeningIndicator.update(pipelineId, ListeningIndicator.showsListening(state, pipelineStartMode))
                 if (superseded) return
                 audioPipelineLastStateChange = System.currentTimeMillis()
                 // Past listening the kept audio is of no use any more.
