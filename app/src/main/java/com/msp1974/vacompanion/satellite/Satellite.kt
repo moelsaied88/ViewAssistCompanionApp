@@ -732,7 +732,13 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 config.screenSaver = false
             }
             audioLogManager.onWakeWordDetected(detection.timestamp, detection.wakeWord, detection.score, level)
-            startAudioPipeline(PipelineStartMode.WAKE_WORD_DETECTED, detection.timestamp, buffer)
+            // Someone else's request just started on another device, so this one is a different
+            // person (another room, say). Home Assistant would refuse it as a repeat of that wake
+            // word, so it goes in under a name of its own.
+            val separateWakeUp = VacaUdpBroadcast.instance
+                ?.anotherDeviceAnsweredWithin(HA_WAKE_WORD_COOLDOWN_MS) == true
+            if (separateWakeUp) Timber.i("Another device answered moments ago, starting as a separate request")
+            startAudioPipeline(PipelineStartMode.WAKE_WORD_DETECTED, detection.timestamp, buffer, separateWakeUp = separateWakeUp)
             buffer = null // the pipeline owns it now
         } finally {
             arbitratingWakeWord = false
@@ -833,6 +839,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         buffer: DetectionBuffer? = null,
         // A follow-up request: the follow-up window that heard it, whose audio it streams.
         followUp: FollowUpWindow? = null,
+        // Another device answered someone else moments ago (see SatelliteAudioPipeline.separateWakeUp).
+        separateWakeUp: Boolean = false,
     ) {
         // Anything else that starts (a wake word, an announcement) closes the follow-up window.
         if (followUp == null) closeFollowUpWindow(replaced = true)
@@ -843,7 +851,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         }
         followUp?.let { followUpFeed = it }
         val audio = buffer?.frames ?: followUp?.frames ?: microphone.audio
-        audioPipeline = object: SatelliteAudioPipeline(context, scope, config, eventId, mediaManager, audio, buffer?.preRollMs ?: 0) {
+        audioPipeline = object: SatelliteAudioPipeline(context, scope, config, eventId, mediaManager, audio, buffer?.preRollMs ?: 0, separateWakeUp) {
             override fun sendMessage(packet: WyomingPacket) {
                 sendSatelliteMessage(clientId, packet.type, packet.data, packet.payload)
             }
@@ -1392,6 +1400,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
         // Barge-in: the longest it waits for the old reply to stop before starting the new request.
         private const val BARGE_IN_SETTLE_MS = 1500L
+
+        // Home Assistant refuses a wake word it accepted within this long as a duplicate (its
+        // WAKE_WORD_COOLDOWN is 2 s), with a little room for the network.
+        private const val HA_WAKE_WORD_COOLDOWN_MS = 2_500L
 
         // Follow-up window: the longest it waits for the reply's last audio to play out.
         private const val FOLLOW_UP_PLAYOUT_WAIT_MS = 5000L

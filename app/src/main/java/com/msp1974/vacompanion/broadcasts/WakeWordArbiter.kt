@@ -77,8 +77,13 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
         /** How long the device that last answered is preferred when levels are too close to call. */
         const val LAST_HANDLER_MEMORY_MS = 5 * 60 * 1000L
 
-        /** After a decision, reports for the same wake word arriving within this are late, not new. */
-        const val LATE_ARRIVAL_MS = 2_000L
+        /**
+         * After a decision, reports for the same wake word arriving within this are late copies of the
+         * words just decided on, not new. Portals that hear the same words report well inside the
+         * decision window, so anything later is someone else saying it (in another room, say) and
+         * gets its own answer, the way Nest speakers behave.
+         */
+        const val LATE_ARRIVAL_MS = 600L
 
         /** Applies the rules above. [contenders] must not be empty. */
         fun pick(contenders: List<Contender>, lastHandler: String?): Contender {

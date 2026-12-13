@@ -212,6 +212,13 @@ class WakeWordArbiterTest {
     }
 
     @Test
+    fun someoneElseSayingItASecondLaterGetsTheirOwnAnswer() {
+        decide(device("a", -30f), device("b", -45f))
+        now = 1_000L
+        assertNull(arbiter.lateVerdict("hey_jarvis"))
+    }
+
+    @Test
     fun nothingIsLateBeforeTheFirstDecision() {
         assertNull(arbiter.lateVerdict("hey_jarvis"))
     }

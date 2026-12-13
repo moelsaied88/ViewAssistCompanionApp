@@ -216,6 +216,7 @@ class VacaUdpBroadcast(
         addHandler(VacaBroadcastType.WAKE_DECISION) { msg ->
             val winner = msg.data[DATA_WINNER]?.jsonPrimitive?.contentOrNull.orEmpty()
             val ids = msg.data[DATA_IDS]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+            noteAnswer(winner)
             completeAwaiting(winner, ids)
         }
         addHandler(VacaBroadcastType.DUCK) { msg ->
@@ -234,6 +235,20 @@ class VacaUdpBroadcast(
     }
 
     private val arbiter = WakeWordArbiter()
+
+    // When another device last won a wake word (elapsedRealtime), so this one knows a request of its
+    // own that follows closely is someone else's and must not look like a repeat to Home Assistant.
+    @Volatile private var lastOtherAnswerAt = 0L
+
+    private fun noteAnswer(winnerId: String) {
+        if (winnerId.isNotEmpty() && !winnerId.startsWith("${config.uuid}-")) {
+            lastOtherAnswerAt = SystemClock.elapsedRealtime()
+        }
+    }
+
+    /** True if another device won a wake word within the last [ms]. */
+    fun anotherDeviceAnsweredWithin(ms: Long): Boolean =
+        lastOtherAnswerAt != 0L && SystemClock.elapsedRealtime() - lastOtherAnswerAt < ms
     private val presence = PeerPresence()
 
     @Volatile private var masterId: String? = null
@@ -379,7 +394,7 @@ class VacaUdpBroadcast(
         }
         // No point waiting for devices that have nothing to report, or for others once a device that
         // is responding has reported, as it wins whatever they say. The window's timer then finds
-        // nothing left to decide (a new window can't open for 2 s after a decision).
+        // nothing left to decide (a new window can't open for [WakeWordArbiter.LATE_ARRIVAL_MS] after a decision).
         if (everyoneReported || detection.responding) decide(group)
     }
 
@@ -404,6 +419,7 @@ class VacaUdpBroadcast(
         Timber.i("VacaUdpBroadcast: decided winner ${best.sender.take(8)}${if (best.responding) " (interrupting its response)" else ""} from ${detections.size} detection(s): $reports")
 
         val ids = detections.map { it.id }
+        noteAnswer(winner) // our own broadcasts don't loop back to us
         send(VacaBroadcastType.WAKE_DECISION, buildJsonObject {
             put(DATA_WINNER, JsonPrimitive(winner))
             put(DATA_IDS, buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })

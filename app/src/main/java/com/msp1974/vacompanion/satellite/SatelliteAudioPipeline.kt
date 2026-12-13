@@ -93,6 +93,9 @@ abstract class SatelliteAudioPipeline(
     // How much audio from before the wake word was detected [microphone] starts with, in ms.
     // Home Assistant is told, so it can check the wake word and leave it out of the transcript.
     val wakeWordAudioMs: Int = 0,
+    // Another device answered someone else moments ago. Home Assistant refuses a wake word it heard
+    // within 2 s as a duplicate, so this request names its wake word with the device's own id.
+    val separateWakeUp: Boolean = false,
 ): IAudioPipeline {
 
     companion object {
@@ -534,7 +537,7 @@ abstract class SatelliteAudioPipeline(
         val detectionPacket = WyomingPacket(
             "detection",
             buildJsonObject {
-                put("name", config.wakeWord)
+                put("name", if (separateWakeUp) "${config.wakeWord} (${config.uuid.take(8)})" else config.wakeWord)
                 put("timestamp", isoNow())
                 put("speaker", "")
             },
