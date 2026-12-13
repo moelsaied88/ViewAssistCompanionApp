@@ -5,6 +5,7 @@ import com.msp1974.vacompanion.audio.AudioDSP
 import com.msp1974.vacompanion.satellite.Satellite.Companion.isoNow
 import com.msp1974.vacompanion.settings.APPConfig
 import com.msp1974.vacompanion.utils.Event
+import com.msp1974.vacompanion.utils.SoundControl
 import com.msp1974.vacompanion.wyoming.WyomingEvent
 import com.msp1974.vacompanion.wyoming.WyomingPacket
 import kotlinx.coroutines.CompletableDeferred
@@ -144,6 +145,38 @@ abstract class SatelliteAudioPipeline(
     private var replyBytes = 0L
     private var replyBytesPerMs = 0
     private var replyPeak = 0
+    // Whether this reply is shown and not spoken (do not disturb); decided once, as it arrives.
+    @Volatile private var replySilent: Boolean? = null
+
+    /**
+     * Whether the reply is shown as text and not spoken: do not disturb is on, the setting
+     * `silent_replies_in_dnd` is on, and it answers a request (see [SilentReply.shouldSpeak]). Its
+     * audio is dropped as it arrives; Home Assistant is still told it was played, so it isn't left
+     * waiting. The screen is switched on so the text can be read.
+     */
+    private fun isReplySilent(): Boolean = replySilent ?: run {
+        val silent = !SilentReply.shouldSpeak(
+            dndOn = config.doNotDisturb || SoundControl.isDoNotDisturbEnabled(context),
+            silentRepliesInDnd = config.silentRepliesInDnd,
+            answersARequest = pipelineStartMode == PipelineStartMode.WAKE_WORD_DETECTED ||
+                pipelineStartMode == PipelineStartMode.CONTINUE_CONVERSATION,
+        )
+        replySilent = silent
+        if (silent) {
+            Timber.i("SilentReply: do not disturb is on, showing the reply and not speaking it [$pipelineId]")
+            config.screenOn = true
+            config.screenSaver = false
+        }
+        silent
+    }
+
+    /**
+     * After a silent reply, how long to leave for reading it before listening again (continue
+     * conversation); 0 after a spoken one. Read once the pipeline has ended.
+     */
+    val silentReplyReadMs: Long
+        get() = if (replySilent == true) SilentReply.readingMs(replyText) else 0L
+
     var stageStartTime: Long = System.currentTimeMillis()
     var pipelineStartMode: PipelineStartMode = PipelineStartMode.WAKE_WORD_DETECTED
     var pipelineStage = PipelineStage.INIT
@@ -422,6 +455,11 @@ abstract class SatelliteAudioPipeline(
         val width = msg.getProp("width").toInt()
         val channels = msg.getProp("channels").toInt()
         replyBytesPerMs = rate * width * channels / 1000
+        if (isReplySilent()) {
+            // Nothing to play: the stages still move on as usual, so the pipeline ends normally.
+            pipelineStage = PipelineStage.STARTING_TTS
+            return
+        }
         try {
             withTimeout(1.seconds) {
                 // Polled often: every wait here delays the start of the reply.
@@ -443,6 +481,8 @@ abstract class SatelliteAudioPipeline(
 
     internal fun handleAudioChunk(event: WyomingPacket) {
         if (pipelineStage == PipelineStage.STARTING_TTS) pipelineStage = PipelineStage.STREAMING_TTS
+        // A silent reply's audio is dropped. Nothing counts as played, so no follow-up window opens.
+        if (replySilent == true) return
 
         if (mediaManager.voicePlayer.isReady() && pipelineStage == PipelineStage.STREAMING_TTS) {
             try {
