@@ -152,9 +152,12 @@ class VacaUdpBroadcast(
         const val DATA_IDS = "ids"
 
         // How long the master gathers detections of one wake word before choosing. Audio is kept
-        // while it waits, so it costs no speech, only the wait for the pipeline to start - which is
-        // why it is short. A device that reports after it has closed is simply told it lost.
-        private const val DECISION_WINDOW_MS = 150L
+        // while it waits, so it costs no speech, only the wait for the pipeline to start. It ends
+        // early once every device that listens for the wake word has reported, so the full wait is
+        // only paid when a device didn't hear it. 150 ms was too short: on three Portals the nearest
+        // one often detected 250 ms after a far one (its model fires later in the phrase), reported
+        // after the window closed and lost to a device 20 dB quieter.
+        private const val DECISION_WINDOW_MS = 450L
 
         // How long a device waits for the master's decision before assuming it is gone and going ahead.
         private const val DECISION_TIMEOUT_MS = 1_500L
@@ -362,7 +365,7 @@ class VacaUdpBroadcast(
             pending[group]?.let { everyoneReported = hasEveryoneReported(it) }
         }
         lateWinner?.let { winner ->
-            Timber.i("VacaUdpBroadcast: ${detection.sender} reported after the decision, telling it it lost")
+            Timber.i("VacaUdpBroadcast: ${detection.sender} reported after the decision (${detection.levelDb?.let { "%.1f".format(it) } ?: "?"} dB, score ${"%.2f".format(detection.score)}), telling it it lost")
             send(VacaBroadcastType.WAKE_DECISION, buildJsonObject {
                 put(DATA_WINNER, JsonPrimitive(winner))
                 put(DATA_IDS, buildJsonArray { add(JsonPrimitive(detection.id)) })
