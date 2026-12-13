@@ -42,6 +42,10 @@ fun voiceConfig(vm: VAViewModel): ConfigSection {
                 Icons.Default.Timer, key = "follow_up_seconds",
                 min = 0, max = APPConfig.MAX_FOLLOW_UP_SECONDS, unit = " s",
                 get = { c.followUpSeconds }, set = { c.followUpSeconds = it }),
+            ConfigItem.Toggle(WAKE, "Silent replies in do not disturb",
+                "While do not disturb is on, show the assistant's reply on the screen and don't speak it. Announcements, timers and alarms still play. No follow-up window opens after a silent reply",
+                Icons.Default.DoNotDisturbOn, key = "silent_replies_in_dnd",
+                get = { c.silentRepliesInDnd }, set = { c.silentRepliesInDnd = it }),
         )
     )
 }

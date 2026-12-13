@@ -977,9 +977,15 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 }
                 if (reason == PipelineEndReason.END_OF_PIPELINE) {
                     if (continueConversation) {
+                        val readMs = silentReplyReadMs
                         scope.launch {
                             while (mediaManager.voicePlayer.isRunning()) {
                                 delay(10.milliseconds)
+                            }
+                            // A reply shown and not spoken (do not disturb): time to read it first.
+                            if (readMs > 0) {
+                                delay(readMs.milliseconds)
+                                if (superseded || audioPipeline == null) return@launch
                             }
                             // Still held from the first turn; this restarts its failsafe.
                             LocalWakeDuck.hold(config)

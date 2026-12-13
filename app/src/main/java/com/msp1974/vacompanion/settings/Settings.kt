@@ -251,6 +251,16 @@ class APPConfig @Inject constructor(val context: Context) {
             if (old != followUpSeconds) eventBroadcaster.notifyEvent(Event("followUpSeconds", old, followUpSeconds))
         }
 
+    // Silent replies: while do not disturb is on, the reply to a request is shown as text and not
+    // spoken (SilentReply). On by default. Stored on the device; HA can also push it.
+    var silentRepliesInDnd: Boolean
+        get() = this.sharedPrefs.getBoolean("silent_replies_in_dnd", true)
+        set(value) {
+            val old = silentRepliesInDnd
+            this.sharedPrefs.edit { putBoolean("silent_replies_in_dnd", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("silentRepliesInDnd", old, value))
+        }
+
     // Turn the microphone right down while the wake sound plays, so a spoken one isn't heard as speech.
     // Stored on the device, so it survives a restart; HA can also push it.
     var suppressWakeSound: Boolean
@@ -846,6 +856,7 @@ class APPConfig @Inject constructor(val context: Context) {
         // A number entity may send it as 5.0.
         settings["follow_up_seconds"]?.jsonPrimitive?.doubleOrNull?.let { followUpSeconds = kotlin.math.round(it).toInt() }
         settings["suppress_wake_sound"]?.jsonPrimitive?.booleanOrNull?.let { suppressWakeSound = it }
+        settings["silent_replies_in_dnd"]?.jsonPrimitive?.booleanOrNull?.let { silentRepliesInDnd = it }
         settings["barge_in"]?.jsonPrimitive?.booleanOrNull?.let { bargeIn = it }
         settings["barge_in_margin"]?.jsonPrimitive?.floatOrNull?.let { bargeInMargin = it.round(2) }
         settings["use_both_mics"]?.jsonPrimitive?.booleanOrNull?.let { useBothMics = it }
