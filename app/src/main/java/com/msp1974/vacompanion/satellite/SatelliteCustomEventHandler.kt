@@ -2,6 +2,8 @@ package com.msp1974.vacompanion.satellite
 
 import android.content.Context
 import android.media.AudioManager
+import com.msp1974.vacompanion.broadcasts.VacaUdpBroadcast
+import com.msp1974.vacompanion.broadcasts.WakeVote
 import com.msp1974.vacompanion.device.DeviceManager
 import com.msp1974.vacompanion.device.VolumeManager
 import com.msp1974.vacompanion.device.WaveDetection
@@ -19,8 +21,10 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import timber.log.Timber
 import java.time.Instant
@@ -294,6 +298,35 @@ class SatelliteCustomEventHandler(
             "wave" -> {
                 val wave = event.newValue as? WaveDetection
                 if (wave != null) scope.launch { handleWave(wave) }
+            }
+            // A wake word vote this device saw: who answered and why, for the "Last wake vote" sensor.
+            VacaUdpBroadcast.EVENT_WAKE_VOTE -> {
+                val vote = event.newValue as? WakeVote
+                if (vote != null) {
+                    satellite.sendCustomEvent("wake_vote",
+                        buildJsonObject {
+                            put("time", DateTimeFormatter.ISO_INSTANT.format(Instant.now()))
+                            put("device", config.uuid)
+                            put("winner", vote.winner)
+                            put("role", vote.role.key)
+                            put("rule", vote.rule)
+                            put("master", vote.master)
+                            vote.wakeWord?.let { put("wake_word", it) }
+                            putJsonArray("contenders") {
+                                vote.contenders.forEach { c ->
+                                    addJsonObject {
+                                        put("device", c.device)
+                                        put("level_db", c.levelDb)
+                                        put("score", c.score)
+                                        put("responding", c.responding)
+                                        put("near_miss", c.near)
+                                        put("winner", c.winner)
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
             }
             "proximity" -> {
                 val value = event.newValue as? Float

@@ -17,6 +17,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
@@ -152,6 +153,17 @@ class VacaUdpBroadcast(
         const val DATA_WINNER = "winner"
         const val DATA_IDS = "ids"
 
+        // Added to a decision for the "Last wake vote" sensor; older versions ignore them, and a
+        // decision without them (from an older master) is still obeyed. Not DATA_WAKE_WORD for the
+        // wake word: that key on any message says what its sender listens for.
+        const val DATA_RULE = "rule"
+        const val DATA_DETAIL = "detail"
+        const val DATA_VOTE_WORD = "word"
+        const val DATA_LATE = "late"
+
+        // Event bus name - a wake word vote this device saw (a WakeVote), for Home Assistant.
+        const val EVENT_WAKE_VOTE = "wakeVote"
+
         // How long the master gathers detections of one wake word before choosing. Audio is kept
         // while it waits, so it costs no speech, only the wait for the pipeline to start. It ends
         // early once every device that listens for the wake word has reported, so the full wait is
@@ -219,6 +231,7 @@ class VacaUdpBroadcast(
             val winner = msg.data[DATA_WINNER]?.jsonPrimitive?.contentOrNull.orEmpty()
             val ids = msg.data[DATA_IDS]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
             noteAnswer(winner)
+            reportVoteSeen(msg, winner, ids) // before the waiting detection is completed and forgotten
             completeAwaiting(winner, ids)
         }
         addHandler(VacaBroadcastType.DUCK) { msg ->
@@ -252,6 +265,65 @@ class VacaUdpBroadcast(
     fun anotherDeviceAnsweredWithin(ms: Long): Boolean =
         lastOtherAnswerAt != 0L && SystemClock.elapsedRealtime() - lastOtherAnswerAt < ms
     private val presence = PeerPresence()
+
+    // This device's near miss reports awaiting a decision, to tell them from wake words when the
+    // decision (from an older master) doesn't say.
+    private val ownNearMisses: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Passes a vote on for Home Assistant's "Last wake vote" sensor (see SatelliteCustomEventHandler). */
+    private fun publishVote(vote: WakeVote) {
+        if (!config.wakeVoteReport) return
+        // Reporting must never get in the way of the decision itself.
+        try {
+            config.eventBroadcaster.notifyEvent(Event(EVENT_WAKE_VOTE, "", vote))
+        } catch (e: Exception) {
+            Timber.w("VacaUdpBroadcast: couldn't report the wake vote: ${e.message}")
+        }
+    }
+
+    /**
+     * Reports the master's decision as this device saw it. A decision this device had no part in is
+     * reported only if it is a whole vote: not one from an older master, which doesn't say what it
+     * decided on, and not a late report being told it lost, which is that device's business.
+     */
+    private fun reportVoteSeen(msg: VacaBroadcastMessage, winner: String, ids: List<String>) {
+        try {
+            val rule = msg.data[DATA_RULE]?.jsonPrimitive?.contentOrNull
+            val late = msg.data[DATA_LATE]?.jsonPrimitive?.booleanOrNull ?: false
+            val mine = ids.any { WakeVote.deviceOf(it) == config.uuid }
+            if (!mine && (rule == null || late)) return
+            val detail = (msg.data[DATA_DETAIL] as? JsonArray)?.map { entry ->
+                entry.jsonArray.map { it.jsonPrimitive.floatOrNull }
+            }
+            val wakeWord = msg.data[DATA_VOTE_WORD]?.jsonPrimitive?.contentOrNull ?: config.wakeWord.takeIf { mine }
+            publishVote(WakeVote.ofMessage(config.uuid, winner, ids, rule, wakeWord, detail, ownNearMisses::contains))
+        } catch (e: Exception) {
+            Timber.w("VacaUdpBroadcast: couldn't report the wake vote: ${e.message}")
+        }
+    }
+
+    /** The decision's data: winner and ids as ever, plus what the vote sensor shows if it fits. */
+    private fun decisionData(
+        winner: String,
+        contenders: List<WakeWordArbiter.Contender>,
+        rule: String,
+        late: Boolean = false,
+    ): JsonObject {
+        fun build(withDetail: Boolean) = buildJsonObject {
+            put(DATA_WINNER, JsonPrimitive(winner))
+            put(DATA_IDS, buildJsonArray { contenders.forEach { add(JsonPrimitive(it.id)) } })
+            put(DATA_RULE, JsonPrimitive(rule))
+            if (late) put(DATA_LATE, JsonPrimitive(true))
+            contenders.firstNotNullOfOrNull { it.wakeWord }?.let { put(DATA_VOTE_WORD, JsonPrimitive(it)) }
+            if (withDetail) put(DATA_DETAIL, buildJsonArray {
+                WakeVote.wireDetail(contenders).forEach { d ->
+                    add(buildJsonArray { d.forEach { add(JsonPrimitive(it as Number?)) } })
+                }
+            })
+        }
+        val full = build(withDetail = true)
+        return if (full.toString().length <= WakeVote.MAX_DATA_CHARS) full else build(withDetail = false)
+    }
 
     @Volatile private var masterId: String? = null
     @Volatile private var lastMasterSeen = 0L
@@ -292,6 +364,9 @@ class VacaUdpBroadcast(
     ): Boolean {
         val wakeWordKey = key(config.wakeWord)
         if (!contest || !config.wakeWordArbitrationEnabled || wakeWordKey.isEmpty() || masterId == null) {
+            if (contest && config.wakeWordArbitrationEnabled && wakeWordKey.isNotEmpty()) {
+                publishVote(WakeVote.solo(config.uuid, WakeVote.RULE_NO_MASTER, config.wakeWord, score, levelDb, responding))
+            }
             sendDuck()
             return true
         }
@@ -300,6 +375,7 @@ class VacaUdpBroadcast(
         // is nothing to decide: no round trip to the master and no window to wait out.
         if (presence.competitors(config.wakeWord, config.uuid).isEmpty()) {
             Timber.d("VacaUdpBroadcast: no other device listens for ${config.wakeWord}, answering without arbitration")
+            publishVote(WakeVote.solo(config.uuid, WakeVote.RULE_UNCONTESTED, config.wakeWord, score, levelDb, responding))
             sendDuck()
             return true
         }
@@ -315,6 +391,7 @@ class VacaUdpBroadcast(
         if (winner == null) {
             Timber.w("VacaUdpBroadcast: no decision from master $masterId, starting anyway")
             if (!isMaster) lastMasterSeen = 0L // forces a new election
+            publishVote(WakeVote.solo(config.uuid, WakeVote.RULE_NO_DECISION, config.wakeWord, score, levelDb, responding))
             sendDuck()
             return true
         }
@@ -336,9 +413,11 @@ class VacaUdpBroadcast(
         val id = "${config.uuid}-${detectionCounter.incrementAndGet()}"
         val decision = CompletableDeferred<String>()
         awaiting[id] = decision
+        ownNearMisses.add(id)
         report(id, score, levelDb, responding = false, near = true)
         val winner = withTimeoutOrNull(DECISION_TIMEOUT_MS.milliseconds) { decision.await() }
         awaiting.remove(id)
+        ownNearMisses.remove(id)
         val won = winner == id
         if (won) Timber.i("VacaUdpBroadcast: near miss won arbitration (score=$score, level=$levelDb)")
         return won
@@ -409,10 +488,13 @@ class VacaUdpBroadcast(
         }
         lateWinner?.let { winner ->
             Timber.i("VacaUdpBroadcast: ${detection.sender} reported after the decision (${detection.levelDb?.let { "%.1f".format(it) } ?: "?"} dB, score ${"%.2f".format(detection.score)}), telling it it lost")
-            send(VacaBroadcastType.WAKE_DECISION, buildJsonObject {
-                put(DATA_WINNER, JsonPrimitive(winner))
-                put(DATA_IDS, buildJsonArray { add(JsonPrimitive(detection.id)) })
-            })
+            send(VacaBroadcastType.WAKE_DECISION, decisionData(winner, listOf(detection), WakeVote.RULE_LATE, late = true))
+            if (detection.sender == config.uuid) {
+                publishVote(WakeVote.ofMessage(
+                    config.uuid, winner, listOf(detection.id), WakeVote.RULE_LATE, detection.wakeWord,
+                    WakeVote.wireDetail(listOf(detection)), ownNearMisses::contains,
+                ))
+            }
             completeAwaiting(winner, listOf(detection.id)) // our own broadcasts don't loop back to us
             return
         }
@@ -453,15 +535,14 @@ class VacaUdpBroadcast(
             Timber.i("VacaUdpBroadcast: no winner from ${detections.size} near miss(es): $reports")
         } else {
             val best = decision.winner
-            Timber.i("VacaUdpBroadcast: decided winner ${best.sender.take(8)}${if (best.responding) " (interrupting its response)" else ""}${if (best.near) " (near miss, clearly the loudest)" else ""} from ${detections.size} detection(s): $reports")
+            Timber.i("VacaUdpBroadcast: decided winner ${best.sender.take(8)} by ${decision.rule.key}${if (best.responding) " (interrupting its response)" else ""}${if (best.near) " (near miss, clearly the loudest)" else ""} from ${detections.size} detection(s): $reports")
         }
 
         val ids = detections.map { it.id }
+        val vote = WakeVote.ofDecision(config.uuid, detections, decision)
         noteAnswer(winner) // our own broadcasts don't loop back to us
-        send(VacaBroadcastType.WAKE_DECISION, buildJsonObject {
-            put(DATA_WINNER, JsonPrimitive(winner))
-            put(DATA_IDS, buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
-        })
+        send(VacaBroadcastType.WAKE_DECISION, decisionData(winner, detections, vote.rule))
+        publishVote(vote)
         completeAwaiting(winner, ids) // our own broadcasts don't loop back to us
     }
 
