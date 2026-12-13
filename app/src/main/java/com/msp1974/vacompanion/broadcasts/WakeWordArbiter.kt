@@ -17,9 +17,15 @@ import android.os.SystemClock
  *  1. The loudest, by calibrated mic level - the assumption being that the speaker is nearest to
  *     it - but only if it beats the next by [LEVEL_MARGIN_DB]. Devices within that margin of the
  *     loudest are too close to call and go on to the next rules.
- *  2. The device that last handled this wake word, if that was within [LAST_HANDLER_MEMORY_MS].
- *  3. The highest wake word score.
- *  4. The lowest device id, so every master reaches the same answer.
+ *  2. The clearly highest wake word score: ahead of every other by [SCORE_MARGIN]. The engine heard
+ *     the wake word plainly there, which beats habit.
+ *  3. The device that last handled this wake word, if that was within [LAST_HANDLER_MEMORY_MS].
+ *  4. The highest wake word score, however slightly.
+ *  5. The lowest device id, so every master reaches the same answer.
+ *
+ * Scores are compared as how far each is above its own device's threshold when every contender gave
+ * its threshold, so a device with a stricter threshold isn't held back by it; otherwise (an older
+ * version among them) the raw scores are compared.
  *
  * If any contender didn't report a level (an older version, say), levels are not used at all and
  * the decision starts at rule 2, since a level can't be compared with a missing one.
@@ -45,6 +51,8 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
         val responding: Boolean = false,
         /** It came close to its threshold without reaching it (see the class notes). */
         val near: Boolean = false,
+        /** The wake word threshold in force on that device (0..1); null from a version that doesn't say. */
+        val threshold: Float? = null,
     )
 
     /** Which of the rules in the class notes picked the winner. [key] is the name sent to Home Assistant. */
@@ -57,11 +65,13 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
         RESPONDING_MARGIN("responding_margin"),
         /** Rule 1: the loudest by [LEVEL_MARGIN_DB]. */
         LOUDEST_BY_MARGIN("loudest_by_margin"),
-        /** Rule 2: it last handled this wake word. */
+        /** Rule 2: the highest wake word score by [SCORE_MARGIN]. */
+        SCORE_BY_MARGIN("score_by_margin"),
+        /** Rule 3: it last handled this wake word. */
         LAST_HANDLER("last_handler"),
-        /** Rule 3: the highest wake word score. */
+        /** Rule 4: the highest wake word score. */
         SCORE("score"),
-        /** Rule 4: the lowest device id. */
+        /** Rule 5: the lowest device id. */
         ID("id"),
     }
 
@@ -113,6 +123,12 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
          * unless the speaker is clearly elsewhere.
          */
         const val RESPONDING_MARGIN_DB = 10f
+
+        /**
+         * How far one wake word score must be ahead of every other to win before the last device to
+         * answer does. Scores run 0..1; a gap this size is a plainly clearer hearing, not noise.
+         */
+        const val SCORE_MARGIN = 0.05f
 
         /** How long the device that last answered is preferred when levels are too close to call. */
         const val LAST_HANDLER_MEMORY_MS = 5 * 60 * 1000L
@@ -168,10 +184,30 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
                 // Several heard it, so one candidate means being the only one responding settled it.
                 return Picked(usable.first(), if (candidates.size == 1) Rule.RESPONDING_MARGIN else Rule.LOUDEST_BY_MARGIN)
             }
+            val score = scoreOf(usable)
+            val best = usable.maxWith(compareBy<Contender> { score(it) }.thenByDescending { it.sender })
+            // Rule 2: the clearly highest score.
+            if (usable.all { it === best || score(best) - score(it) >= SCORE_MARGIN - SCORE_EPSILON }) {
+                return Picked(best, Rule.SCORE_BY_MARGIN)
+            }
             usable.firstOrNull { it.sender == lastHandler }?.let { return Picked(it, Rule.LAST_HANDLER) }
-            val best = usable.maxWith(compareBy<Contender> { it.score }.thenByDescending { it.sender })
-            val scoreDecided = usable.none { it !== best && it.score >= best.score }
+            val scoreDecided = usable.none { it !== best && score(it) >= score(best) }
             return Picked(best, if (scoreDecided) Rule.SCORE else Rule.ID)
+        }
+
+        /** Float rounding slack, so a gap of exactly [SCORE_MARGIN] counts as reaching it. */
+        private const val SCORE_EPSILON = 1e-4f
+
+        /**
+         * How [contenders]' scores are compared: above each one's own threshold if they all gave it,
+         * else as they are.
+         */
+        private fun scoreOf(contenders: List<Contender>): (Contender) -> Float =
+            if (contenders.all { it.threshold != null }) {
+                { c: Contender -> c.score - c.threshold!! }
+            } else {
+                { c: Contender -> c.score }
+            }
         }
     }
 }

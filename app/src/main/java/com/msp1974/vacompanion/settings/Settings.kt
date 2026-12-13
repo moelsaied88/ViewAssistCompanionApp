@@ -794,6 +794,13 @@ class APPConfig @Inject constructor(val context: Context) {
         get() = this.sharedPrefs.getBoolean("wake_vote_report", true)
         set(value) = this.sharedPrefs.edit { putBoolean("wake_vote_report", value) }
 
+    // Whether how loud each wake word reached this device (after gain control and mic gain) is sent
+    // to Home Assistant for its "Wake mic level" sensor, which an automation can use to set
+    // mic_gain. On unless turned off.
+    var wakeMicLevelReport: Boolean
+        get() = this.sharedPrefs.getBoolean("wake_mic_level_report", true)
+        set(value) = this.sharedPrefs.edit { putBoolean("wake_mic_level_report", value) }
+
     var sendspinOverlayEnabled: Boolean
         get() = this.sharedPrefs.getBoolean("sendspin_overlay_enabled", false)
         set(value) = this.sharedPrefs.edit { putBoolean("sendspin_overlay_enabled", value) }
@@ -936,6 +943,7 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["sendspin_overlay_enabled"]?.jsonPrimitive?.booleanOrNull?.let { sendspinOverlayEnabled = it }
         settings["wake_word_arbitration"]?.jsonPrimitive?.booleanOrNull?.let { wakeWordArbitrationEnabled = it }
         settings["wake_vote_report"]?.jsonPrimitive?.booleanOrNull?.let { wakeVoteReport = it }
+        settings["wake_mic_level_report"]?.jsonPrimitive?.booleanOrNull?.let { wakeMicLevelReport = it }
         settings["bluetooth_proxy_enabled"]?.jsonPrimitive?.booleanOrNull?.let { bluetoothProxyEnabled = it }
         settings["camera_rotation_offset"]?.jsonPrimitive?.intOrNull?.let { cameraRotationOffset = it }
         settings["camera_mirror"]?.jsonPrimitive?.booleanOrNull?.let { cameraMirror = it }

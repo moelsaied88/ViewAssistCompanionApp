@@ -14,7 +14,8 @@ Code: `app/src/main/java/com/msp1974/vacompanion/broadcasts/` (`VacaUdpBroadcast
   to the master, and the master picks one. **Only devices that reported it take part in the decision.**
   A device that didn't hear it is never consulted, told to stop, or counted as busy.
 - The winner is normally the device with the **loudest calibrated mic level**, i.e. the one the
-  speaker is nearest to. Ties fall back to who answered last, then detection score, then device id.
+  speaker is nearest to. Ties fall back to a clearly higher detection score (by 0.05), then who
+  answered last, then the higher score, then device id.
 - A reporting device that is **already responding** always wins: the wake word interrupts its
   response, and the other devices that heard it do nothing.
 - Every device that hears the wake word starts **buffering audio** straight away, so nothing said
@@ -65,7 +66,7 @@ parse, lacks the magic, or comes from the device itself is dropped.
 | `device_hello` | a device whose listener has just come up | "I'm here"; the master answers with a heartbeat and every device answers with `presence` |
 | `master_claim`, `master_heartbeat` | the master | election and keep-alive |
 | `presence` | every device, every 10 s and in reply to a hello | `wake_word`: the wake word it listens for |
-| `wake_detection` | a device that heard the wake word and needs a decision | `id`, `score`, `level` (calibrated dB, optional), `wake_word`, `responding` (true if the device was responding when it heard it) |
+| `wake_detection` | a device that heard the wake word and needs a decision | `id`, `score`, `level` (calibrated dB, optional), `threshold` (its wake word threshold in force, 0..1, optional), `wake_word`, `responding` (true if the device was responding when it heard it) |
 | `wake_decision` | the master | `winner` (the winning report's id), `ids` (all reports it covers) |
 | `duck` | the device that is going to answer | others in its duck group lower their music |
 | `pipeline_completed` | the device whose response has ended | others in its duck group unduck |
@@ -146,11 +147,17 @@ On each device that hears it (`Satellite.onWakeWordDetected` / `handleWakeWordDe
    0. a device that is **responding** (it interrupts); if several are, the rules below choose among them;
    1. the **loudest calibrated level**, if it beats the next device by more than 3 dB; devices within
       3 dB of the loudest are too close to call and go on to the next rule;
-   2. the device that **last answered** this wake word, if that was within 5 minutes;
-   3. the **highest wake word score**;
-   4. the **lowest device id**.
+   2. the **clearly highest wake word score**: ahead of every other close contender by at least
+      0.05 (rule `score_by_margin`);
+   3. the device that **last answered** this wake word, if that was within 5 minutes;
+   4. the **highest wake word score**, however slightly;
+   5. the **lowest device id**.
 
    If any contender reported no level (an older version), levels are skipped and it starts at rule 2.
+   Scores are compared as **how far each is above its own device's threshold** when every contender
+   sent its threshold, so a Portal with a stricter threshold (or one whose threshold is lowered
+   because someone is looking at it) is judged fairly; if any didn't (an older version), raw scores
+   are compared.
 5. It broadcasts `wake_decision`. A report arriving within 2 s after a decision is told at once that it
    lost, so a slow device can't also answer.
 
@@ -229,6 +236,7 @@ own. Ignored frames are logged.
 | Decision window | 150 ms (shorter if everyone has reported, or a responding device has) |
 | Wait for a decision before answering anyway | 1.5 s |
 | Level margin that lets level decide | 3 dB |
+| Score margin that beats "last answered" | 0.05 (above each device's threshold) |
 | "Last answered" remembered | 5 minutes |
 | Late report treated as having lost | 2 s after a decision |
 | Heartbeat / presumed dead | every 2 s / 6 s |

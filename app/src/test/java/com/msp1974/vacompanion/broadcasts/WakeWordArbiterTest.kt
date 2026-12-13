@@ -11,8 +11,8 @@ class WakeWordArbiterTest {
     private var now = 0L
     private val arbiter = WakeWordArbiter { now }
 
-    private fun device(sender: String, level: Float?, score: Float = 0.9f, responding: Boolean = false) =
-        Contender(id = "$sender-1", sender = sender, score = score, levelDb = level, responding = responding)
+    private fun device(sender: String, level: Float?, score: Float = 0.9f, responding: Boolean = false, threshold: Float? = null) =
+        Contender(id = "$sender-1", sender = sender, score = score, levelDb = level, responding = responding, threshold = threshold)
 
     private fun nearMiss(sender: String, level: Float?, score: Float = 0.6f) =
         Contender(id = "$sender-near", sender = sender, score = score, levelDb = level, near = true)
@@ -66,8 +66,45 @@ class WakeWordArbiterTest {
     // ---- the fallbacks, in order
 
     @Test
-    fun whenTooCloseTheLastDeviceToAnswerIsPreferredEvenWithALowerScore() {
-        assertEquals("b", pick(device("a", -30f, score = 0.99f), device("b", -31f, score = 0.70f), lastHandler = "b"))
+    fun whenTooCloseAClearlyHigherScoreBeatsTheLastDeviceToAnswer() {
+        assertEquals("a", pick(device("a", -30f, score = 0.99f), device("b", -31f, score = 0.70f), lastHandler = "b"))
+    }
+
+    @Test
+    fun whenTooCloseAScoreExactlyTheMarginAheadStillBeatsTheLastDeviceToAnswer() {
+        assertEquals("a", pick(device("a", -30f, score = 0.95f), device("b", -31f, score = 0.90f), lastHandler = "b"))
+    }
+
+    @Test
+    fun whenTooCloseAndScoresAreCloseTheLastDeviceToAnswerIsPreferredEvenWithALowerScore() {
+        assertEquals("b", pick(device("a", -30f, score = 0.94f), device("b", -31f, score = 0.90f), lastHandler = "b"))
+    }
+
+    @Test
+    fun theScoreMustBeClearlyAheadOfEveryOtherCloseDevice() {
+        // a is well ahead of b but not of c, so the score doesn't settle it and c, who answered last, does.
+        assertEquals(
+            "c",
+            pick(device("a", -30f, score = 0.95f), device("b", -31f, score = 0.80f), device("c", -32f, score = 0.93f), lastHandler = "c")
+        )
+    }
+
+    @Test
+    fun scoresAreComparedAboveEachDevicesOwnThreshold() {
+        // b's raw score is lower, but it is further above its stricter threshold.
+        assertEquals(
+            "b",
+            pick(device("a", -30f, score = 0.90f, threshold = 0.80f), device("b", -31f, score = 0.88f, threshold = 0.70f), lastHandler = "a")
+        )
+    }
+
+    @Test
+    fun rawScoresAreComparedIfAnyDeviceGaveNoThreshold() {
+        // Raw: a is 0.02 ahead, inside the margin, so the last to answer (b) decides.
+        assertEquals(
+            "b",
+            pick(device("a", -30f, score = 0.90f, threshold = 0.80f), device("b", -31f, score = 0.88f), lastHandler = "b")
+        )
     }
 
     @Test
@@ -100,8 +137,13 @@ class WakeWordArbiterTest {
     }
 
     @Test
-    fun withoutLevelsTheLastHandlerStillComesBeforeScore() {
-        assertEquals("a", pick(device("a", null, score = 0.7f), device("b", null, score = 0.9f), lastHandler = "a"))
+    fun withoutLevelsAClearlyHigherScoreComesBeforeTheLastHandler() {
+        assertEquals("b", pick(device("a", null, score = 0.7f), device("b", null, score = 0.9f), lastHandler = "a"))
+    }
+
+    @Test
+    fun withoutLevelsTheLastHandlerStillComesBeforeACloseScore() {
+        assertEquals("a", pick(device("a", null, score = 0.88f), device("b", null, score = 0.9f), lastHandler = "a"))
     }
 
     // ---- a device that is responding wins unless another heard it much louder
@@ -168,7 +210,7 @@ class WakeWordArbiterTest {
         assertEquals("a", first.winner.sender)
 
         now = 4 * 60 * 1000L // four minutes on
-        val second = decide(device("a", -40f, score = 0.7f), device("b", -41f, score = 0.99f))!!
+        val second = decide(device("a", -40f, score = 0.90f), device("b", -41f, score = 0.93f))!!
         assertEquals("a", second.winner.sender)
     }
 
@@ -176,14 +218,14 @@ class WakeWordArbiterTest {
     fun afterFiveMinutesThePreviousAnswererNoLongerCounts() {
         decide(device("a", -30f), device("b", -45f))
         now = WakeWordArbiter.LAST_HANDLER_MEMORY_MS + 1
-        val second = decide(device("a", -40f, score = 0.7f), device("b", -41f, score = 0.99f))!!
+        val second = decide(device("a", -40f, score = 0.90f), device("b", -41f, score = 0.93f))!!
         assertEquals("b", second.winner.sender)
     }
 
     @Test
     fun theMemoryIsKeptPerWakeWord() {
         decide(device("a", -30f), device("b", -45f), group = "hey_jarvis")
-        val other = decide(device("a", -40f, score = 0.7f), device("b", -41f, score = 0.99f), group = "computer")!!
+        val other = decide(device("a", -40f, score = 0.90f), device("b", -41f, score = 0.93f), group = "computer")!!
         assertEquals("b", other.winner.sender)
     }
 
@@ -192,7 +234,7 @@ class WakeWordArbiterTest {
         decide(device("a", -30f, responding = true), device("b", -31f))
         now = 10_000L
         // a would be preferred if it counted as the last to answer; it doesn't, so the score decides.
-        val next = decide(device("a", -40f, score = 0.7f), device("b", -41f, score = 0.99f))!!
+        val next = decide(device("a", -40f, score = 0.90f), device("b", -41f, score = 0.93f))!!
         assertEquals("b", next.winner.sender)
     }
 
@@ -308,7 +350,8 @@ class WakeWordArbiterTest {
         assertEquals(WakeWordArbiter.Rule.LOUDEST_BY_MARGIN, rule(device("a", -30f), device("b", -36f)))
         assertEquals(WakeWordArbiter.Rule.NEAR_MISS_LOUDEST, rule(device("a", -40f), nearMiss("b", -30f)))
         assertEquals(WakeWordArbiter.Rule.LAST_HANDLER, rule(device("a", -30f), device("b", -31f), lastHandler = "b"))
-        assertEquals(WakeWordArbiter.Rule.SCORE, rule(device("a", -30f, score = 0.7f), device("b", -31f, score = 0.9f)))
+        assertEquals(WakeWordArbiter.Rule.SCORE_BY_MARGIN, rule(device("a", -30f, score = 0.7f), device("b", -31f, score = 0.9f)))
+        assertEquals(WakeWordArbiter.Rule.SCORE, rule(device("a", -30f, score = 0.90f), device("b", -31f, score = 0.92f)))
         assertEquals(WakeWordArbiter.Rule.ID, rule(device("a", -30f), device("b", -31f)))
     }
 

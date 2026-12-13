@@ -28,6 +28,9 @@ class MicrophoneInput (
     private val suppressor: MicSuppressor = MicSuppressor(),
     // Fed every frame as it is read, before any processing, so the real loudness can be told.
     private val level: MicLevelMonitor? = null,
+    // Fed every frame as it leaves, after WebRTC and the mic gain setting (not while the
+    // microphone is turned right down), so the level the engine and Home Assistant get can be told.
+    private val outputLevel: MicLevelMonitor? = null,
 ) : AutoCloseable {
 
     private val gate = MicGate()
@@ -258,7 +261,11 @@ class MicrophoneInput (
                 // WebRTC levels the signal to a fixed output level; the mic gain setting then
                 // raises or lowers that, unless the microphone is being turned right down.
                 val micGainDb = config.micGain.toFloat().coerceIn(-MIC_GAIN_LIMIT_DB, MIC_GAIN_LIMIT_DB)
-                return suppressor.applyTo(processed, micGainDb).also { webRtc?.noteOutput(it) }
+                val suppressed = suppressor.isSuppressed
+                return suppressor.applyTo(processed, micGainDb).also {
+                    webRtc?.noteOutput(it)
+                    if (!suppressed) outputLevel?.update(it, sampleRateInHz)
+                }
             }
             return frame
         }

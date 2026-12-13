@@ -16,6 +16,7 @@ import com.msp1974.vacompanion.audio.AudioOutputRouter
 import com.msp1974.vacompanion.audio.DetectionBuffer
 import com.msp1974.vacompanion.audio.LocalWakeDuck
 import com.msp1974.vacompanion.audio.MicLevelMonitor
+import com.msp1974.vacompanion.audio.WakeMicLevel
 import com.msp1974.vacompanion.audio.MicrophoneAudioStream
 import com.msp1974.vacompanion.audio.PreRollRing
 import com.msp1974.vacompanion.broadcasts.BroadcastSender
@@ -746,6 +747,19 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             val level = MicLevelMonitor.calibrated(
                 microphone.level.peakDbfs(MicLevelMonitor.WAKE_WORD_WINDOW_MS), config.wakeLevelOffsetDb
             )
+            // How loud the wake word reached the engine, for Home Assistant's mic gain tuning. Taken
+            // here for the same reason, so the chime can't count towards it either.
+            val micLevel = if (detection.wakeWordId != "manual_wake" && config.wakeMicLevelReport) {
+                WakeMicLevel.measure(
+                    output = microphone.outputLevel,
+                    raw = microphone.level,
+                    calibrationOffsetDb = config.wakeLevelOffsetDb,
+                    micGainDb = config.micGain,
+                    score = detection.score,
+                    threshold = config.detectionThreshold,
+                    wakeWord = detection.wakeWord,
+                )
+            } else null
 
             // Every device that heard the wake word reacts at once: the sound tells the user it was
             // heard, and the audio from now on is kept, so nothing said while the devices agree
@@ -779,6 +793,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 level,
                 contest = contest && detection.wakeWordId != "manual_wake",
             ) ?: true
+            micLevel?.let { sendWakeMicLevel(it, answered = won) }
             if (!won) {
                 Timber.i("Another device is nearer to the speaker, not starting audio pipeline")
                 return
@@ -1295,6 +1310,32 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         sendSatelliteMessage(clientId, type, data, payload)
     }
 
+    /**
+     * Sends how loud a wake word reached this device to Home Assistant, for its "Wake mic level"
+     * sensor. [answered] is whether this device went on to answer it.
+     */
+    private fun sendWakeMicLevel(reading: WakeMicLevel, answered: Boolean) {
+        Timber.i("Wake mic level: %.1f dBFS after gain %d dB (raw %s dBFS, clipped %.2f%%, score %.2f), %s".format(
+            reading.levelDbfs, reading.micGainDb, reading.rawDbfs?.let { "%.1f".format(it) } ?: "?",
+            reading.clippedPercent, reading.score, if (answered) "answered" else "did not answer"))
+        try {
+            sendCustomEvent(WAKE_MIC_LEVEL_EVENT, buildJsonObject {
+                put("time", DateTimeFormatter.ISO_INSTANT.format(Instant.now()))
+                put("level_dbfs", reading.levelDbfs)
+                put("clipped_pct", reading.clippedPercent)
+                reading.rawDbfs?.let { put("raw_dbfs", it) }
+                reading.calibratedDb?.let { put("calibrated_db", it) }
+                put("mic_gain", reading.micGainDb)
+                put("score", reading.score)
+                put("threshold", reading.threshold)
+                put("wake_word", reading.wakeWord)
+                put("answered", answered)
+            })
+        } catch (e: Exception) {
+            Timber.w("Wake mic level report failed: ${e.message}")
+        }
+    }
+
     fun sendCustomEvent(type: String, data: JsonObject, payload: ByteArray = ByteArray(0)) {
         sendSatelliteMessage(clientId, WyomingEvent.CUSTOM_EVENT, buildJsonObject {
             put(EVENT_TYPE, type)
@@ -1472,6 +1513,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
         // Sent with true when this device starts listening to the user and false when it stops.
         const val EVENT_ASSIST_LISTENING = "assistListening"
+
+        // Custom event with how loud each wake word reached this device (see sendWakeMicLevel).
+        const val WAKE_MIC_LEVEL_EVENT = "wake_mic_level"
 
         private const val AUDIO_DEVICE_DEBOUNCE_MS = 1000L
 

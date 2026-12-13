@@ -140,6 +140,9 @@ class VacaUdpBroadcast(
 
         const val DATA_SCORE = "score"
         const val DATA_LEVEL = "level"
+        // The wake word threshold in force on the reporting device (0..1), so scores can be
+        // compared as how far each is above its own threshold. Older versions don't send it.
+        const val DATA_THRESHOLD = "threshold"
         const val DATA_WAKE_WORD = "wake_word"
         const val DATA_RESPONDING = "responding"
         const val DATA_NEAR = "near"
@@ -223,8 +226,9 @@ class VacaUdpBroadcast(
             val wakeWord = msg.data[DATA_WAKE_WORD]?.jsonPrimitive?.contentOrNull
             val responding = msg.data[DATA_RESPONDING]?.jsonPrimitive?.booleanOrNull ?: false
             val near = msg.data[DATA_NEAR]?.jsonPrimitive?.booleanOrNull ?: false
+            val threshold = msg.data[DATA_THRESHOLD]?.jsonPrimitive?.floatOrNull
             if (isMaster) {
-                collectDetection(key(wakeWord), WakeWordArbiter.Contender(id, msg.senderId, score, level, wakeWord, responding, near))
+                collectDetection(key(wakeWord), WakeWordArbiter.Contender(id, msg.senderId, score, level, wakeWord, responding, near, threshold))
             }
         }
         addHandler(VacaBroadcastType.WAKE_DECISION) { msg ->
@@ -429,10 +433,11 @@ class VacaUdpBroadcast(
 
     /** Sends this device's report of the wake word to the master, or hands it over if this is the master. */
     private fun report(id: String, score: Float, levelDb: Float?, responding: Boolean, near: Boolean = false) {
+        val threshold = config.detectionThreshold
         if (isMaster) {
             collectDetection(
                 key(config.wakeWord),
-                WakeWordArbiter.Contender(id, config.uuid, score, levelDb, config.wakeWord, responding, near)
+                WakeWordArbiter.Contender(id, config.uuid, score, levelDb, config.wakeWord, responding, near, threshold)
             )
         } else {
             send(VacaBroadcastType.WAKE_DETECTION, buildJsonObject {
@@ -440,6 +445,7 @@ class VacaUdpBroadcast(
                 put(DATA_SCORE, JsonPrimitive(score))
                 put(DATA_WAKE_WORD, JsonPrimitive(config.wakeWord))
                 if (levelDb != null) put(DATA_LEVEL, JsonPrimitive(levelDb))
+                put(DATA_THRESHOLD, JsonPrimitive(threshold))
                 if (responding) put(DATA_RESPONDING, JsonPrimitive(true))
                 if (near) put(DATA_NEAR, JsonPrimitive(true))
             })
@@ -527,6 +533,7 @@ class VacaUdpBroadcast(
         val decision = arbiter.decide(groupKey, detections)
         val reports = detections.joinToString { d ->
             "${d.sender.take(8)} ${d.levelDb?.let { "%.1f".format(it) } ?: "?"} dB, score ${"%.2f".format(d.score)}" +
+                (d.threshold?.let { " (threshold ${"%.2f".format(it)})" } ?: "") +
                 (if (d.responding) ", responding" else "") + (if (d.near) ", near miss" else "")
         }
         // Nobody answers (only near misses): those that reported are told so, and stop waiting.
