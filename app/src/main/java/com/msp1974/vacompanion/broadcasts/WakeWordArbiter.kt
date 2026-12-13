@@ -208,6 +208,5 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
             } else {
                 { c: Contender -> c.score }
             }
-        }
     }
 }
