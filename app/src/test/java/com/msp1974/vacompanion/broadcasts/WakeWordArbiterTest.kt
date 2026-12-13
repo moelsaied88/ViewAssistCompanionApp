@@ -14,8 +14,11 @@ class WakeWordArbiterTest {
     private fun device(sender: String, level: Float?, score: Float = 0.9f, responding: Boolean = false) =
         Contender(id = "$sender-1", sender = sender, score = score, levelDb = level, responding = responding)
 
+    private fun nearMiss(sender: String, level: Float?, score: Float = 0.6f) =
+        Contender(id = "$sender-near", sender = sender, score = score, levelDb = level, near = true)
+
     private fun pick(vararg contenders: Contender, lastHandler: String? = null) =
-        WakeWordArbiter.pick(contenders.toList(), lastHandler).sender
+        WakeWordArbiter.pick(contenders.toList(), lastHandler)?.sender
 
     private fun decide(vararg contenders: Contender, group: String = "hey_jarvis") =
         arbiter.decide(group, contenders.toList())
@@ -101,18 +104,29 @@ class WakeWordArbiterTest {
         assertEquals("a", pick(device("a", null, score = 0.7f), device("b", null, score = 0.9f), lastHandler = "a"))
     }
 
-    // ---- a device that is responding always wins
+    // ---- a device that is responding wins unless another heard it much louder
 
     @Test
-    fun aRespondingDeviceWinsEvenWhenTheOthersAreMuchLouder() {
-        assertEquals("b", pick(device("a", -20f), device("b", -50f, responding = true)))
+    fun aRespondingDeviceWinsWhenTheOthersAreLouderByLessThanTheMargin() {
+        assertEquals("b", pick(device("a", -30f), device("b", -38f, responding = true)))
+    }
+
+    @Test
+    fun aRespondingDeviceWinsAtExactlyTheMargin() {
+        assertEquals("b", pick(device("a", -30f), device("b", -40f, responding = true)))
+    }
+
+    @Test
+    fun aDeviceMuchLouderThanTheRespondingOneWins() {
+        // The speaker is plainly at a, not at b, which is answering someone else.
+        assertEquals("a", pick(device("a", -18f), device("b", -34f, responding = true)))
     }
 
     @Test
     fun aRespondingDeviceWinsOverAHigherScoreAndOverBeingTheLastToAnswer() {
         assertEquals(
             "b",
-            pick(device("a", -30f, score = 0.99f), device("b", -45f, score = 0.60f, responding = true), lastHandler = "a")
+            pick(device("a", -30f, score = 0.99f), device("b", -35f, score = 0.60f, responding = true), lastHandler = "a")
         )
     }
 
@@ -122,16 +136,21 @@ class WakeWordArbiterTest {
     }
 
     @Test
-    fun aRespondingDeviceWinsAgainstSeveralOthers() {
-        assertEquals("c", pick(device("a", -20f), device("b", -22f), device("c", -60f, responding = true)))
+    fun aRespondingDeviceWinsAgainstSeveralOthersThatAreNotMuchLouder() {
+        assertEquals("c", pick(device("a", -20f), device("b", -22f), device("c", -26f, responding = true)))
+    }
+
+    @Test
+    fun aRespondingDeviceFarQuieterThanSeveralOthersLosesToTheUsualRules() {
+        assertEquals("a", pick(device("a", -20f), device("b", -22f), device("c", -60f, responding = true)))
     }
 
     @Test
     fun whenSeveralAreRespondingTheUsualRulesChooseAmongThem() {
-        // The loud one that is not responding is out; of the two that are, the louder wins.
+        // The one that is not responding is not much louder; of the two that are, the louder wins.
         assertEquals(
             "c",
-            pick(device("a", -10f), device("b", -50f, responding = true), device("c", -40f, responding = true))
+            pick(device("a", -35f), device("b", -42f, responding = true), device("c", -30f, responding = true))
         )
     }
 
@@ -175,6 +194,53 @@ class WakeWordArbiterTest {
         // a would be preferred if it counted as the last to answer; it doesn't, so the score decides.
         val next = decide(device("a", -40f, score = 0.7f), device("b", -41f, score = 0.99f))!!
         assertEquals("b", next.winner.sender)
+    }
+
+    // ---- near misses
+
+    @Test
+    fun aNearMissThatIsClearlyTheLoudestWins() {
+        // Next to the bedroom Portal (a near miss), across the house from the living room one.
+        assertEquals("bedroom", pick(device("living", -34f), nearMiss("bedroom", -18f)))
+    }
+
+    @Test
+    fun aNearMissThatIsNotClearlyTheLoudestLoses() {
+        assertEquals("living", pick(device("living", -30f), nearMiss("bedroom", -28f)))
+    }
+
+    @Test
+    fun aQuieterNearMissLoses() {
+        assertEquals("living", pick(device("living", -20f), nearMiss("bedroom", -35f)))
+    }
+
+    @Test
+    fun nearMissesAloneMeanNobodyAnswers() {
+        assertNull(pick(nearMiss("a", -20f), nearMiss("b", -30f)))
+        assertNull(decide(nearMiss("a", -20f)))
+    }
+
+    @Test
+    fun aNearMissIsIgnoredOnceTheSameDeviceReportsTheWakeWord() {
+        // b's near miss was the rise of its own detection, which is what counts.
+        assertEquals("a", pick(device("a", -20f), nearMiss("b", -10f), device("b", -24f)))
+    }
+
+    @Test
+    fun withoutLevelsANearMissNeverWins() {
+        assertEquals("a", pick(device("a", null, score = 0.8f), nearMiss("b", -10f)))
+    }
+
+    @Test
+    fun aMuchLouderNearMissBeatsARespondingDevice() {
+        assertEquals("b", pick(device("a", -40f, responding = true), nearMiss("b", -15f)))
+    }
+
+    @Test
+    fun aDecisionWithNoWinnerIsNotALateVerdict() {
+        decide(nearMiss("a", -20f))
+        now = 100L
+        assertNull(arbiter.lateVerdict("hey_jarvis"))
     }
 
     // ---- nothing to decide, late arrivals

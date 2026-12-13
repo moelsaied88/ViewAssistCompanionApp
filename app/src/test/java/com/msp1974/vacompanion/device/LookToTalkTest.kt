@@ -105,4 +105,11 @@ class LookToTalkTest {
         assertFalse(LookToTalk.isLooking(0.2f, 45f))
         assertFalse(LookToTalk.isLooking(0.03f, 0f))
     }
+
+    @Test
+    fun onlyAFaceWithinAboutAMetreIsLooking() {
+        assertTrue(LookToTalk.isLooking(0.19f, 0f))
+        // About 1.8 m away, like someone across the living room: not close enough.
+        assertFalse(LookToTalk.isLooking(0.105f, 0f))
+    }
 }

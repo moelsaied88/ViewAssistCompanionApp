@@ -48,6 +48,7 @@ import io.github.z4kn4fein.semver.toVersion
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -491,6 +492,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     }
                 }
 
+                override suspend fun onNearMiss(detection: WakeWordEngineProvider.WakeWordDetection, levelDb: Float?) {
+                    val broadcast = VacaUdpBroadcast.instance ?: return
+                    if (levelDb == null || config.isMuted || isResponding() || arbitratingWakeWord || audioPipeline != null) return
+                    scope.launch { answerNearMiss(broadcast, detection, levelDb) }
+                }
+
                 override suspend fun onStopWordDetected(detection: WakeWordEngineProvider.WakeWordDetection) {
                     Timber.d("Stop word detected: $detection")
                     handleStopWord()
@@ -592,8 +599,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
     /**
      * A wake word heard while responding is an interruption: stop, and nothing more. The other
-     * devices that heard it are told (they decide among themselves and this one always wins, so none
-     * of them answers), but this device doesn't wait to be told.
+     * devices that heard it are told (this one wins unless another heard it much louder, so usually
+     * none of them answers), but this device doesn't wait to be told.
      */
     private suspend fun interruptResponse(detection: WakeWordEngineProvider.WakeWordDetection) {
         Timber.i("Wake word heard while responding, interrupting")
@@ -609,6 +616,33 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         }
     }
 
+    /**
+     * The wake word score came close to the threshold here without reaching it. If another device
+     * heard the wake word and this one was clearly the loudest (the speaker is next to it), this one
+     * answers instead. What is said from now on is kept meanwhile, as for a detection, but there is
+     * no sound and nothing ducks unless it wins.
+     */
+    private suspend fun answerNearMiss(
+        broadcast: VacaUdpBroadcast,
+        detection: WakeWordEngineProvider.WakeWordDetection,
+        levelDb: Float,
+    ) {
+        syncPreRoll()
+        val buffer = if (preRoll.isRunning) DetectionBuffer(preRoll) else DetectionBuffer(microphone.audio, scope)
+        val won = try {
+            broadcast.reportNearMiss(detection.score, levelDb)
+        } catch (e: Exception) {
+            Timber.w("Near miss report failed: ${e.message}")
+            false
+        }
+        if (!won || isResponding() || arbitratingWakeWord || audioPipeline != null) {
+            buffer.cancel()
+            return
+        }
+        Timber.i("Near miss: this device was clearly the loudest, answering")
+        handleWakeWordDetection(detection, contest = false, kept = buffer)
+    }
+
     /** True while the assistant's spoken reply (or an announcement) is playing on this device. */
     fun isSpeakingReply(): Boolean {
         val pipeline = audioPipeline ?: return false
@@ -622,17 +656,19 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
      * Barge-in ("Interrupt with wake word"): the wake word was heard while the reply was playing.
      * The reply stops at once and a new request starts, just as for a wake word heard while idle.
      *
-     * Arbitration: like any interruption, the other devices that heard it are told, and a device
-     * that is responding always wins, so none of them answers. This device then starts its new
-     * pipeline without contesting again (a second report would arrive after that decision and be
-     * told it lost).
+     * Arbitration: this device reports that it is responding and, while its reply stops, waits for
+     * the decision. A responding device wins unless another heard the wake word much louder (the
+     * speaker is plainly at that one), so it then starts its new pipeline without contesting again,
+     * or stays quiet if it lost.
      */
     private suspend fun bargeIn(detection: WakeWordEngineProvider.WakeWordDetection) {
         Timber.i("BargeIn: wake word during reply, stopping playback (score=${detection.score})")
         val level = MicLevelMonitor.calibrated(
             microphone.level.peakDbfs(MicLevelMonitor.WAKE_WORD_WINDOW_MS), config.wakeLevelOffsetDb
         )
-        VacaUdpBroadcast.instance?.reportInterruption(detection.score, level)
+        val decision = VacaUdpBroadcast.instance?.let { broadcast ->
+            scope.async { broadcast.arbitrateWakeWord(detection.score, level, responding = true) }
+        }
 
         // Keep what is said from now on: the request follows the wake word straight away. Not yet
         // registered as detectionBuffer, as the old pipeline's teardown cancels that one.
@@ -662,6 +698,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
         if (mediaManager.alarmPlayer.isSounding()) {
             handleAlarmAction(false)
+        }
+        if (decision?.await() == false) {
+            Timber.i("BargeIn: another device heard the wake word much louder, not starting a new request")
+            buffer.cancel()
+            LocalWakeDuck.release(config)
+            return
         }
         handleWakeWordDetection(detection, contest = false, kept = buffer)
     }

@@ -10,8 +10,10 @@ import android.os.SystemClock
  * word wherever they are, and only those that reported hearing it are among the contenders.
  *
  * The rules, in order, among the devices that reported:
- *  0. A device that is responding to someone wins. The wake word interrupts its response, so it is
- *     for that device; the others do nothing. (If several are, the rules below choose among them.)
+ *  0. A device that is responding to someone wins, as the wake word interrupts its response, unless
+ *     another device heard it more than [RESPONDING_MARGIN_DB] louder: then the speaker is plainly
+ *     at that other device (in another room, say) and the usual rules apply. (If several are
+ *     responding, the rules below choose among them.) Without levels to compare, it always wins.
  *  1. The loudest, by calibrated mic level - the assumption being that the speaker is nearest to
  *     it - but only if it beats the next by [LEVEL_MARGIN_DB]. Devices within that margin of the
  *     loudest are too close to call and go on to the next rules.
@@ -21,6 +23,11 @@ import android.os.SystemClock
  *
  * If any contender didn't report a level (an older version, say), levels are not used at all and
  * the decision starts at rule 2, since a level can't be compared with a missing one.
+ *
+ * A "near miss" is a device whose score came close to its wake word threshold without reaching it.
+ * It reports so the loudest device can still answer when the nearest one barely missed: it takes
+ * part in rule 1 only, wins only by being the loudest by [LEVEL_MARGIN_DB], and never wins alone.
+ * When a device reports a near miss and then the wake word itself, only the wake word counts.
  */
 class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealtime) {
 
@@ -36,6 +43,8 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
         /** The wake word it heard; null from a version that doesn't say. */
         val wakeWord: String? = null,
         val responding: Boolean = false,
+        /** It came close to its threshold without reaching it (see the class notes). */
+        val near: Boolean = false,
     )
 
     class Decision(val winnerId: String, val winner: Contender)
@@ -46,13 +55,16 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
     private val lastHandler = HashMap<String, Handled>()
     private val lastDecision = HashMap<String, Decided>()
 
-    /** Decides for [group] (the wake word) among [contenders]. Null if there were none. */
+    /**
+     * Decides for [group] (the wake word) among [contenders]. Null if there were none, or if nobody
+     * should answer (only near misses, or a near miss that wasn't clearly the loudest).
+     */
     @Synchronized
     fun decide(group: String, contenders: List<Contender>): Decision? {
         if (contenders.isEmpty()) return null
         val now = clock()
         val handler = lastHandler[group]?.takeIf { now - it.at <= LAST_HANDLER_MEMORY_MS }?.sender
-        val best = pick(contenders, handler)
+        val best = pick(contenders, handler) ?: return null
         // A device that interrupted its response didn't answer anything new.
         if (!best.responding) lastHandler[group] = Handled(best.sender, now)
         lastDecision[group] = Decided(best.id, now)
@@ -74,6 +86,13 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
         /** How much louder a device must be than the next to win on level alone. */
         const val LEVEL_MARGIN_DB = 3f
 
+        /**
+         * How much louder another device must have heard the wake word for a responding device not to
+         * get it. Well above [LEVEL_MARGIN_DB], as the responding device is the one being talked to
+         * unless the speaker is clearly elsewhere.
+         */
+        const val RESPONDING_MARGIN_DB = 10f
+
         /** How long the device that last answered is preferred when levels are too close to call. */
         const val LAST_HANDLER_MEMORY_MS = 5 * 60 * 1000L
 
@@ -85,10 +104,34 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
          */
         const val LATE_ARRIVAL_MS = 600L
 
-        /** Applies the rules above. [contenders] must not be empty. */
-        fun pick(contenders: List<Contender>, lastHandler: String?): Contender {
-            // Rule 0: a device that is responding gets the wake word, whatever else is true.
-            val candidates = contenders.filter { it.responding }.ifEmpty { contenders }
+        /** Applies the rules above. Null if nobody should answer. */
+        fun pick(contenders: List<Contender>, lastHandler: String?): Contender? {
+            // A near miss doesn't count once the same device has reported the wake word itself.
+            val heard = contenders.filterNot { it.near }
+            if (heard.isEmpty()) return null
+            val heardBy = heard.map { it.sender }.toSet()
+            val nearMisses = contenders.filter { it.near && it.sender !in heardBy }
+            val levels = (heard + nearMisses).all { it.levelDb != null }
+
+            // A near miss wins only by being clearly the loudest of everyone.
+            if (levels && nearMisses.isNotEmpty()) {
+                val all = heard + nearMisses
+                val loudest = all.maxBy { it.levelDb!! }
+                if (loudest.near && all.none { it !== loudest && it.levelDb!! >= loudest.levelDb!! - LEVEL_MARGIN_DB }) {
+                    return loudest
+                }
+            }
+
+            // Rule 0: a device that is responding gets the wake word, unless another heard it much louder.
+            val responding = heard.filter { it.responding }
+            val candidates = when {
+                responding.isEmpty() -> heard
+                levels -> {
+                    val loudest = (heard + nearMisses).maxOf { it.levelDb!! }
+                    responding.filter { it.levelDb!! >= loudest - RESPONDING_MARGIN_DB }.ifEmpty { heard }
+                }
+                else -> responding
+            }
             val usable = if (candidates.all { it.levelDb != null }) {
                 val loudest = candidates.maxOf { it.levelDb!! }
                 candidates.filter { it.levelDb!! >= loudest - LEVEL_MARGIN_DB }

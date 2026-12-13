@@ -141,6 +141,7 @@ class VacaUdpBroadcast(
         const val DATA_LEVEL = "level"
         const val DATA_WAKE_WORD = "wake_word"
         const val DATA_RESPONDING = "responding"
+        const val DATA_NEAR = "near"
 
         // How often every device says it is still here. Peers are dropped after PeerPresence.PEER_TIMEOUT_MS.
         private const val PRESENCE_INTERVAL_MS = 10_000L
@@ -209,8 +210,9 @@ class VacaUdpBroadcast(
             val level = msg.data[DATA_LEVEL]?.jsonPrimitive?.floatOrNull
             val wakeWord = msg.data[DATA_WAKE_WORD]?.jsonPrimitive?.contentOrNull
             val responding = msg.data[DATA_RESPONDING]?.jsonPrimitive?.booleanOrNull ?: false
+            val near = msg.data[DATA_NEAR]?.jsonPrimitive?.booleanOrNull ?: false
             if (isMaster) {
-                collectDetection(key(wakeWord), WakeWordArbiter.Contender(id, msg.senderId, score, level, wakeWord, responding))
+                collectDetection(key(wakeWord), WakeWordArbiter.Contender(id, msg.senderId, score, level, wakeWord, responding, near))
             }
         }
         addHandler(VacaBroadcastType.WAKE_DECISION) { msg ->
@@ -274,7 +276,7 @@ class VacaUdpBroadcast(
      * nearest to it) when it is clearly the loudest, otherwise the device that last answered, then
      * the highest [score], then the lowest device id. Only devices that heard it report, so only
      * they compete, and a device that is responding is not asked about at all unless it heard it too
-     * (see [reportInterruption]), when it always wins.
+     * ([responding], or [reportInterruption]), when it wins unless another heard it much louder.
      * The winner tells its duck group (area or custom zone) to duck, and later unducks via
      * `audioPipelineCompleted`. Losers never start a pipeline, so they send nothing.
      *
@@ -282,7 +284,12 @@ class VacaUdpBroadcast(
      * if no other device listens for this wake word, if no master is known yet, or it doesn't
      * answer, so a dead master never silences a device.
      */
-    suspend fun arbitrateWakeWord(score: Float, levelDb: Float? = null, contest: Boolean = true): Boolean {
+    suspend fun arbitrateWakeWord(
+        score: Float,
+        levelDb: Float? = null,
+        contest: Boolean = true,
+        responding: Boolean = false,
+    ): Boolean {
         val wakeWordKey = key(config.wakeWord)
         if (!contest || !config.wakeWordArbitrationEnabled || wakeWordKey.isEmpty() || masterId == null) {
             sendDuck()
@@ -301,7 +308,7 @@ class VacaUdpBroadcast(
         val id = "$me-${detectionCounter.incrementAndGet()}"
         val decision = CompletableDeferred<String>()
         awaiting[id] = decision
-        report(id, score, levelDb, responding = false)
+        report(id, score, levelDb, responding)
         val winner = withTimeoutOrNull(DECISION_TIMEOUT_MS.milliseconds) { decision.await() }
         awaiting.remove(id)
 
@@ -317,16 +324,36 @@ class VacaUdpBroadcast(
         return won
     }
 
+    /**
+     * The wake word score came close to this device's threshold without reaching it. Tells the
+     * master, in case another device heard the wake word and this one was clearly the loudest (the
+     * speaker standing next to it), and returns whether this device should answer after all. Never
+     * answers on its own: no other device, no master, or no decision in time all mean no.
+     */
+    suspend fun reportNearMiss(score: Float, levelDb: Float?): Boolean {
+        if (levelDb == null || !config.wakeWordArbitrationEnabled || key(config.wakeWord).isEmpty() || masterId == null) return false
+        if (presence.competitors(config.wakeWord, config.uuid).isEmpty()) return false
+        val id = "${config.uuid}-${detectionCounter.incrementAndGet()}"
+        val decision = CompletableDeferred<String>()
+        awaiting[id] = decision
+        report(id, score, levelDb, responding = false, near = true)
+        val winner = withTimeoutOrNull(DECISION_TIMEOUT_MS.milliseconds) { decision.await() }
+        awaiting.remove(id)
+        val won = winner == id
+        if (won) Timber.i("VacaUdpBroadcast: near miss won arbitration (score=$score, level=$levelDb)")
+        return won
+    }
+
     private fun sendDuck() {
         if (config.groupDuckingEnabled) send(VacaBroadcastType.DUCK)
     }
 
     /** Sends this device's report of the wake word to the master, or hands it over if this is the master. */
-    private fun report(id: String, score: Float, levelDb: Float?, responding: Boolean) {
+    private fun report(id: String, score: Float, levelDb: Float?, responding: Boolean, near: Boolean = false) {
         if (isMaster) {
             collectDetection(
                 key(config.wakeWord),
-                WakeWordArbiter.Contender(id, config.uuid, score, levelDb, config.wakeWord, responding)
+                WakeWordArbiter.Contender(id, config.uuid, score, levelDb, config.wakeWord, responding, near)
             )
         } else {
             send(VacaBroadcastType.WAKE_DETECTION, buildJsonObject {
@@ -335,6 +362,7 @@ class VacaUdpBroadcast(
                 put(DATA_WAKE_WORD, JsonPrimitive(config.wakeWord))
                 if (levelDb != null) put(DATA_LEVEL, JsonPrimitive(levelDb))
                 if (responding) put(DATA_RESPONDING, JsonPrimitive(true))
+                if (near) put(DATA_NEAR, JsonPrimitive(true))
             })
         }
     }
@@ -342,8 +370,8 @@ class VacaUdpBroadcast(
     /**
      * The wake word was heard while this device is responding, so it interrupts that response
      * whatever is decided. This tells the master, so the decision for this wake word goes to this
-     * device - it always wins - and the other devices that heard it do nothing. It doesn't wait for
-     * an answer. Only devices that heard the wake word are told; a responding device that didn't hear
+     * device - unless another heard it much louder - and the other devices that heard it do nothing.
+     * It doesn't wait for an answer. Only devices that heard the wake word are told; a responding device that didn't hear
      * it isn't asked to stop.
      */
     fun reportInterruption(score: Float, levelDb: Float?) {
@@ -392,31 +420,41 @@ class VacaUdpBroadcast(
             delay(DECISION_WINDOW_MS.milliseconds)
             decide(group)
         }
-        // No point waiting for devices that have nothing to report, or for others once a device that
-        // is responding has reported, as it wins whatever they say. The window's timer then finds
-        // nothing left to decide (a new window can't open for [WakeWordArbiter.LATE_ARRIVAL_MS] after a decision).
-        if (everyoneReported || detection.responding) decide(group)
+        // No point waiting for devices that have nothing to report. A device that is responding still
+        // waits for the others, as one that heard it much louder takes it. The window's timer then
+        // finds nothing left to decide (a new window can't open for [WakeWordArbiter.LATE_ARRIVAL_MS]
+        // after a decision).
+        if (everyoneReported) decide(group)
     }
 
-    /** True once every device that could have heard this wake word has reported. */
+    /**
+     * True once every device that could have heard this wake word has reported it. A near miss
+     * doesn't count, as the wake word itself often follows it from the same device a moment later.
+     */
     private fun hasEveryoneReported(reports: List<WakeWordArbiter.Contender>): Boolean {
         val wakeWord = reports.firstNotNullOfOrNull { it.wakeWord }
         val selfCompetes = PeerPresence.competes(config.wakeWord, wakeWord)
         val expected = presence.expectedReporters(wakeWord, config.uuid, selfCompetes)
-        return reports.map { it.sender }.toSet().containsAll(expected)
+        return reports.filterNot { it.near }.map { it.sender }.toSet().containsAll(expected)
     }
 
     /** Master: picks the detection that answers for wake word [groupKey] and announces it. */
     private fun decide(groupKey: String) {
         val detections = synchronized(pending) { pending.remove(groupKey) } ?: return
-        val decision = arbiter.decide(groupKey, detections) ?: return
-        val best = decision.winner
-        val winner = decision.winnerId
+        if (detections.isEmpty()) return
+        val decision = arbiter.decide(groupKey, detections)
         val reports = detections.joinToString { d ->
             "${d.sender.take(8)} ${d.levelDb?.let { "%.1f".format(it) } ?: "?"} dB, score ${"%.2f".format(d.score)}" +
-                if (d.responding) ", responding" else ""
+                (if (d.responding) ", responding" else "") + (if (d.near) ", near miss" else "")
         }
-        Timber.i("VacaUdpBroadcast: decided winner ${best.sender.take(8)}${if (best.responding) " (interrupting its response)" else ""} from ${detections.size} detection(s): $reports")
+        // Nobody answers (only near misses): those that reported are told so, and stop waiting.
+        val winner = decision?.winnerId.orEmpty()
+        if (decision == null) {
+            Timber.i("VacaUdpBroadcast: no winner from ${detections.size} near miss(es): $reports")
+        } else {
+            val best = decision.winner
+            Timber.i("VacaUdpBroadcast: decided winner ${best.sender.take(8)}${if (best.responding) " (interrupting its response)" else ""}${if (best.near) " (near miss, clearly the loudest)" else ""} from ${detections.size} detection(s): $reports")
+        }
 
         val ids = detections.map { it.id }
         noteAnswer(winner) // our own broadcasts don't loop back to us

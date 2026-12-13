@@ -17,10 +17,11 @@ class LookToTalk(private val holdMs: Long = DEFAULT_HOLD_MS) {
         const val MAX_YAW_DEGREES = 30f
 
         /**
-         * A face smaller than this share of the picture's height is too far away to count (about 3 m,
-         * see [ReplyVolume.distanceFromFaceHeight]).
+         * A face smaller than this share of the picture's height is too far away to count: about 1 m
+         * (3 ft), see [ReplyVolume.distanceFromFaceHeight]. Someone across the room looking toward a
+         * Portal is usually talking to another one nearer them, so only a close face lowers the bar.
          */
-        const val MIN_FACE_HEIGHT = 0.06f
+        const val MIN_FACE_HEIGHT = ReplyVolume.FACE_HEIGHT_AT_1M
 
         /** Whether a face of this size and turn is someone looking at the device. */
         fun isLooking(faceHeight: Float, yawDegrees: Float): Boolean =

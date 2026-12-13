@@ -39,6 +39,10 @@ interface IWakeWordHandler {
     suspend fun onAudio(audio: WakeWordEngineProvider.AudioResult.Audio)
     suspend fun onWakeWordDetected(detection: WakeWordEngineProvider.WakeWordDetection)
 
+    // The score came close to the threshold without reaching it (see NearMissGate), with the
+    // calibrated mic level. Only while no reply is playing.
+    suspend fun onNearMiss(detection: WakeWordEngineProvider.WakeWordDetection, levelDb: Float?) {}
+
     suspend fun onStopWordDetected(detection: WakeWordEngineProvider.WakeWordDetection)
 
     fun onDiagnostics(level: Float, lastDetectionLevel: Float)
@@ -96,6 +100,7 @@ abstract class SatelliteWakeWorkHandler(
     private var lastWakeWordDetectionScore = 0f
     private val detectionCooldowns = mutableMapOf<String, Long>()
     private val rearmGate = DetectionRearmGate() // REARM-FILTER
+    private val nearMissGate = NearMissGate()
     private val detectionCooldownMs: Long = 2000L
     private var lastWakeDetectionTimestamp = 0L
     private var lastBoostLogMs = 0L
@@ -225,7 +230,18 @@ abstract class SatelliteWakeWorkHandler(
                             if (outcome == DetectionRearmGate.Outcome.RESIDUAL && rearmGate.suppressed(wakeWordId) == 1) {
                                 Timber.i("Ignoring the rest of the ${it.detection.wakeWord} detection already acted on (score ${it.detection.score}); further frames are not logged")
                             }
+                            if (margin == null && outcome != DetectionRearmGate.Outcome.RESIDUAL && !config.wakeLevelCalibration.isActive &&
+                                nearMissGate.onScore(wakeWordId, it.detection.score, threshold, System.currentTimeMillis())
+                            ) {
+                                val nearLevel = MicLevelMonitor.calibrated(
+                                    microphone.level.peakDbfs(MicLevelMonitor.WAKE_WORD_WINDOW_MS), config.wakeLevelOffsetDb
+                                )
+                                Timber.i("Near miss: ${it.detection.wakeWord} score %.2f under threshold %.2f (mic level %s)".format(
+                                    it.detection.score, threshold, nearLevel?.let { l -> "%.1f dB".format(l) } ?: "unknown"))
+                                onNearMiss(it.detection, nearLevel)
+                            }
                             if (outcome == DetectionRearmGate.Outcome.FRESH) { // REARM-FILTER (was: if (it.detection.detected))
+                                nearMissGate.onDetected(wakeWordId, System.currentTimeMillis())
                                 val ignored = rearmGate.takeSuppressed(wakeWordId)
                                 if (ignored > 0) Timber.d("$ignored residual detection frame(s) of ${it.detection.wakeWord} ignored since the last detection")
                                 val now = System.currentTimeMillis()
