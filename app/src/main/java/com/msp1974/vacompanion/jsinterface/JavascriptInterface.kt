@@ -2,6 +2,7 @@ package com.msp1974.vacompanion.jsinterface
 
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import com.msp1974.vacompanion.players.VoicePlayerService
 import com.msp1974.vacompanion.settings.APPConfig
 import com.msp1974.vacompanion.utils.Logger
 
@@ -16,6 +17,10 @@ interface ViewAssistCallback {
 
 /** Instantiate the interface and set the context.  */
 class WebAppInterface(val config: APPConfig, val cbCallback: ViewAssistCallback) {
+
+    // 0..10 from local Assist reply playback only. No audio or microphone data.
+    @JavascriptInterface
+    fun getPipLevel(): Int = VoicePlayerService.sInstance?.pipLevel() ?: 0
 
     @JavascriptInterface
     fun getViewAssistCAUUID(): String {

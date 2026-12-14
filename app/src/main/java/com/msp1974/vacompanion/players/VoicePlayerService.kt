@@ -43,6 +43,16 @@ class VoicePlayerService : Service(), EventListener {
     // Volatile: stop() waits on it from a background thread while the service may replace it.
     @Volatile
     private var mediaPlayer: AudioTrack? = null
+    @Volatile private var reply: Pair<AudioTrack, PipLevels>? = null
+
+    fun pipLevel(): Int {
+        val (track, levels) = reply ?: return 0
+        return try {
+            if (track !== mediaPlayer || track.playState != AudioTrack.PLAYSTATE_PLAYING) 0
+            else levels.at(track.playbackHeadPosition.toLong() and 0xffffffffL)
+        } catch (_: IllegalStateException) { 0 } // Released between reads.
+    }
+
     private var focusRequest: AudioFocusRequest? = null
     var hasAudioFocus = false
 
@@ -154,6 +164,9 @@ class VoicePlayerService : Service(), EventListener {
         this.width = width
         volume = 1f
         framesWritten = 0L
+        if (turnId != null && width == 2 && channels in 1..8 && rate > 0) {
+            reply = mediaPlayer?.let { it to PipLevels(rate, channels) }
+        }
         mediaPlayer?.let { applyReplyVolume(it) }
         if (turnId != null) mediaPlayer?.let { watchFirstFrame(it, turnId) }
 
@@ -176,6 +189,7 @@ class VoicePlayerService : Service(), EventListener {
             // which time the start of it may already have been played. 8-bit replies are not
             // copied.
             if (width == 2) {
+                reply?.second?.append(buffer)
                 val ahead = mediaPlayer?.let { playbackLead.aheadNanos(it, framesWritten, rate) }
                 echo.push(ByteBuffer.wrap(buffer), rate, channels, EchoReference.Encoding.PCM_16, volume, ahead)
             }
@@ -294,6 +308,7 @@ class VoicePlayerService : Service(), EventListener {
         if (track == null || track !== mediaPlayer) return
         isReady = false
         isPlaying = false
+        reply = null
         mediaPlayer = null
         try {
             loudness?.release()

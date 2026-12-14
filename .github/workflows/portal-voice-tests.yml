@@ -2,7 +2,7 @@ name: Portal voice unit tests
 
 on:
   push:
-    branches: ['codex/portal-voice-android', 'codex/portal-wake-playback', 'codex/portal-foreground-rescue', 'codex/portal-early-listening', 'codex/portal-adaptive-listening', 'codex/portal-listening-resilience', 'codex/portal-room-votes', 'codex/portal-music-sensitivity']
+    branches: ['codex/portal-voice-android', 'codex/portal-wake-playback', 'codex/portal-foreground-rescue', 'codex/portal-early-listening', 'codex/portal-adaptive-listening', 'codex/portal-listening-resilience', 'codex/portal-room-votes', 'codex/portal-music-sensitivity', 'codex/portal-pip']
 
 permissions:
   contents: read
@@ -51,7 +51,7 @@ jobs:
           python3 - <<'PYCODE'
           import glob, xml.etree.ElementTree as ET
           suites = [ET.parse(path).getroot() for path in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')]
-          for name in ('PortalListening', 'CaptureGuard', 'JarvisAgreement', 'WakeHandoff', 'WakePreviewTest', 'AdaptiveListeningTest', 'ListeningResilienceTest', 'RoomVoteSafetyTest', 'MusicSensitivityTest'):
+          for name in ('PortalListening', 'CaptureGuard', 'JarvisAgreement', 'WakeHandoff', 'WakePreviewTest', 'AdaptiveListeningTest', 'ListeningResilienceTest', 'RoomVoteSafetyTest', 'MusicSensitivityTest', 'PipLevelsTest'):
               assert any(name in suite.get('name') for suite in suites)
           for field in ('tests', 'failures', 'errors', 'skipped'):
               print(field, sum(int(suite.get(field)) for suite in suites))
