@@ -51,7 +51,7 @@ jobs:
           python3 - <<'PYCODE'
           import glob, xml.etree.ElementTree as ET
           suites = [ET.parse(path).getroot() for path in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')]
-          for name in ('PortalListening', 'CaptureGuard', 'JarvisAgreement'):
+          for name in ('PortalListening', 'CaptureGuard', 'JarvisAgreement', 'WakeHandoff'):
               assert any(name in suite.get('name') for suite in suites)
           for field in ('tests', 'failures', 'errors', 'skipped'):
               print(field, sum(int(suite.get(field)) for suite in suites))

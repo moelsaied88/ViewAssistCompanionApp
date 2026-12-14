@@ -70,10 +70,13 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
         var last = -1L
         var lastTime = -1L
         var overruns = 0
+        var contiguous = 0
+        var lastReport = -1L
         for (f in incoming) {
             if (SystemClock.elapsedRealtime() - f.at > 150L) continue
             if (last + 1 != f.index || f.at - lastTime > 180L) {
                 agreement.reset()
+                contiguous = 0
                 pcm.fill(0f)
                 for (row in features[0]) for (cell in row) cell[0] = 1f
                 history[0].forEach { it.fill(0f) }
@@ -90,6 +93,13 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
             history[0].copyInto(history[0], 0, 1, 16)
             history[0][15] = embedding.generateEmbeddings(features).single()
             val match = agreement.observe(f.score, classifier.predictWakeWord(history), f.detected)
+            // Readiness requires actual inference on uninterrupted audio. No levels,
+            // speech, or detection scores in this health report.
+            contiguous++
+            if (contiguous >= 25 && (lastReport < 0L || begin - lastReport >= 30000L)) {
+                Timber.i("Jarvis companion processing LiveKit frames")
+                lastReport = begin
+            }
             if (match != null) result.set(Match(f.index, f.at, match))
             overruns = if (SystemClock.elapsedRealtime() - begin > 35L) overruns + 1 else maxOf(0, overruns - 1)
             if (overruns >= 5) {

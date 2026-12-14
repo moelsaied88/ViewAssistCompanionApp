@@ -229,17 +229,15 @@ abstract class SatelliteWakeWorkHandler(
                                 PlaybackWake.eligible(it.detection.score, threshold) && !config.wakeLevelCalibration.isActive &&
                                 canVerifyPlayback() && PlaybackWake.foreground(microphone.level.wakeLevels(), microphone.outputLevel.wakeLevels())
                             val direct = it.detection.detected && it.detection.score >= threshold
-                            val companionScore = it.detection.companionScore
-                            val verifyPair = !direct && !verifyPlayback && companionScore != null &&
+                            val pair = if (!direct && !verifyPlayback && it.detection.companionScore != null &&
                                 margin == null && config.wakeWordEngine == "livekit" &&
-                                !config.wakeLevelCalibration.isActive && canVerifyPlayback() &&
-                                PlaybackWake.paired(microphone.level.wakeLevels(), microphone.outputLevel.wakeLevels(), playback)
+                                !config.wakeLevelCalibration.isActive && canVerifyPlayback()) {
+                                PlaybackWake.recoverPair(it.detection, microphone.level.wakeLevels(),
+                                    microphone.outputLevel.wakeLevels(), playback)
+                            } else null
+                            val verifyPair = pair != null
                             val detected = direct || verifyPlayback || verifyPair
-                            val accepted = when {
-                                verifyPair -> it.detection.copy(score = maxOf(it.detection.score, companionScore!!), verifyPair = true)
-                                verifyPlayback -> it.detection.copy(verifyPlayback = true)
-                                else -> it.detection
-                            }
+                            val accepted = pair ?: if (verifyPlayback) it.detection.copy(verifyPlayback = true) else it.detection
                             if (margin != null && it.detection.score >= threshold - BARGE_IN_LOG_BELOW) {
                                 val now = System.currentTimeMillis()
                                 if (now - lastBoostLogMs >= BARGE_IN_LOG_INTERVAL_MS) {

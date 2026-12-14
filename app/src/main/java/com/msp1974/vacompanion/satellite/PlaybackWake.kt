@@ -1,6 +1,7 @@
 package com.msp1974.vacompanion.satellite
 
 import com.msp1974.vacompanion.audio.MicLevelMonitor.WakeLevels
+import com.msp1974.vacompanion.wakeword.WakeWordEngineProvider.WakeWordDetection
 
 /** Only a strong LiveKit near miss during local playback may request server verification.
  * Require sustained foreground energy on both sides of the echo canceller. A high raw
@@ -22,6 +23,17 @@ object PlaybackWake {
             (processed.speech ?: MISSING_DB) >= -36f &&
             (processed.rise ?: MISSING_DB) >= 6f &&
             (!playing || foreground(raw, processed))
+
+    // Agreement carries the recent LiveKit score, never the companion's much
+    // higher confidence. A recovered candidate must still win and be verified.
+    fun recoverPair(
+        event: WakeWordDetection, raw: WakeLevels, processed: WakeLevels, playing: Boolean
+    ): WakeWordDetection? {
+        val recent = event.companionScore ?: return null
+        if (event.wakeWordId != "hey_jarvis" || event.detected || recent !in 0.32f..1f ||
+            event.score !in 0f..1f || !paired(raw, processed, playing)) return null
+        return event.copy(score = maxOf(event.score, recent), verifyPair = true)
+    }
 
     private const val MISSING_DB = -120f
 }

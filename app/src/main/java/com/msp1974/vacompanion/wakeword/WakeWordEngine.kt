@@ -150,13 +150,7 @@ open class WakeWordEngine(
                 engineInstance!!.start()!!.collect {
                     when (it) {
                         is WakeWordEngineProvider.AudioResult.WakeDetected -> {
-                            val detectInfo = WakeWordEngineProvider.WakeWordDetection(
-                                it.detection.wakeWordId,
-                                it.detection.wakeWord,
-                                it.detection.score >= config.detectionThreshold,
-                                it.detection.score.round(2)
-                            )
-                            emit(WakeWordEngineProvider.AudioResult.WakeDetected(detectInfo))
+                            emit(it.atWakeThreshold(config.detectionThreshold))
                         }
 
                         is WakeWordEngineProvider.AudioResult.StopDetected -> {
@@ -194,3 +188,12 @@ open class WakeWordEngine(
         }
     }
 }
+
+// The primary threshold is evaluated on the full score, before display rounding.
+// Preserve the capture time and any independent evidence for the satellite.
+internal fun WakeWordEngineProvider.AudioResult.WakeDetected.atWakeThreshold(
+    threshold: Float
+) = copy(detection = detection.copy(
+    detected = detection.score >= threshold,
+    score = detection.score.round(2),
+))
