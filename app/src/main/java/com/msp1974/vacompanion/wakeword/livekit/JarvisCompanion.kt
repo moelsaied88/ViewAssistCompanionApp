@@ -20,7 +20,7 @@ import timber.log.Timber
  */
 internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, model: WakeWordWithId) {
     private class Frame(val index: Long, val at: Long, val audio: ShortArray, val score: Float, val detected: Boolean)
-    private class Match(val index: Long, val at: Long, val score: Float)
+    class Match(val index: Long, val at: Long, val score: Float?, val overlap: Float?)
     private val incoming = Channel<Frame>(capacity = 2)
     private val result = AtomicReference<Match?>(null)
     private var index = 0L
@@ -47,12 +47,12 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
         }
     }
 
-    fun submit(audio: ShortArray, score: Float, detected: Boolean): Float? {
+    fun submit(audio: ShortArray, score: Float, detected: Boolean): Match? {
         val tick = ++index
         val now = SystemClock.elapsedRealtime()
         val match = result.getAndSet(null)
         if (audio.size != 1280 || !incoming.trySend(Frame(tick, now, audio, score, detected)).isSuccess) return null
-        return match?.takeIf { !detected && it.index == tick - 1 && now - it.at in 0L..160L }?.score
+        return match?.takeIf { !detected && it.index == tick - 1 && now - it.at in 0L..160L }
     }
 
     fun close() {
@@ -103,7 +103,10 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
             val end = SystemClock.elapsedRealtime()
             when (budget.observe(end, end - begin)) {
                 CompanionBudget.Step.CONTINUE -> {
-                    if (match != null && end - f.at <= 150L) result.set(Match(f.index, f.at, match))
+                    val overlap = agreement.overlapScore
+                    if ((match != null || overlap != null) && end - f.at <= 150L) {
+                        result.set(Match(f.index, f.at, match, overlap))
+                    }
                 }
                 CompanionBudget.Step.COOL_DOWN -> {
                     // Drain the channel without running inference. Invalidate feature

@@ -148,6 +148,7 @@ class VacaUdpBroadcast(
         const val DATA_NEAR = "near"
         const val DATA_FOREGROUND = "foreground"
         const val DATA_CLARITY = "lift_db"
+        const val DATA_OVERLAP = "overlap"
 
         // How often every device says it is still here. Peers are dropped after PeerPresence.PEER_TIMEOUT_MS.
         private const val PRESENCE_INTERVAL_MS = 10_000L
@@ -228,11 +229,12 @@ class VacaUdpBroadcast(
             val wakeWord = msg.data[DATA_WAKE_WORD]?.jsonPrimitive?.contentOrNull
             val responding = msg.data[DATA_RESPONDING]?.jsonPrimitive?.booleanOrNull ?: false
             val near = msg.data[DATA_NEAR]?.jsonPrimitive?.booleanOrNull ?: false
+            val overlap = msg.data[DATA_OVERLAP]?.jsonPrimitive?.booleanOrNull ?: false
             val clarity = msg.data[DATA_CLARITY]?.jsonPrimitive?.contentOrNull?.toIntOrNull()?.takeIf { it in 0..24 }
             val foreground = msg.data[DATA_FOREGROUND]?.jsonPrimitive?.booleanOrNull ?: false
             val threshold = msg.data[DATA_THRESHOLD]?.jsonPrimitive?.floatOrNull
             if (isMaster) {
-                collectDetection(key(wakeWord), WakeWordArbiter.Contender(id, msg.senderId, score, level, wakeWord, responding, near, threshold, foreground, clarity))
+                collectDetection(key(wakeWord), WakeWordArbiter.Contender(id, msg.senderId, score, level, wakeWord, responding, near, threshold, foreground, clarity, overlap))
             }
         }
         addHandler(VacaBroadcastType.WAKE_DECISION) { msg ->
@@ -257,7 +259,7 @@ class VacaUdpBroadcast(
         scope.launch { listenLoop() }
     }
 
-    private val arbiter = WakeWordArbiter()
+    private val rounds = WakeRounds()
 
     // When another device last won a wake word (elapsedRealtime), so this one knows a request of its
     // own that follows closely is someone else's and must not look like a repeat to Home Assistant.
@@ -337,9 +339,6 @@ class VacaUdpBroadcast(
     @Volatile private var lastMasterSeen = 0L
     private val isMaster get() = masterId == config.uuid
 
-    // Master only: detections gathered per wake word (see [key]) while a decision window is open.
-    private val pending = HashMap<String, MutableList<WakeWordArbiter.Contender>>()
-
     /** What arbitration is grouped by: the wake word, case-insensitively. Blank if there isn't one. */
     private fun key(wakeWord: String?) = wakeWord?.trim()?.lowercase().orEmpty()
 
@@ -374,8 +373,11 @@ class VacaUdpBroadcast(
         duck: Boolean = true,
         foreground: Boolean = false,
         clarity: Int? = null,
+        overlap: Boolean = false,
     ): Boolean {
         val wakeWordKey = key(config.wakeWord)
+        if (overlap && contest && config.wakeWordArbitrationEnabled && masterId == null &&
+            presence.competitors(config.wakeWord, config.uuid).isNotEmpty()) return false
         if (!contest || !config.wakeWordArbitrationEnabled || wakeWordKey.isEmpty() || masterId == null) {
             if (contest && config.wakeWordArbitrationEnabled && wakeWordKey.isNotEmpty()) {
                 publishVote(WakeVote.solo(config.uuid, WakeVote.RULE_NO_MASTER, config.wakeWord, score, levelDb, responding))
@@ -397,11 +399,12 @@ class VacaUdpBroadcast(
         val id = "$me-${detectionCounter.incrementAndGet()}"
         val decision = CompletableDeferred<String>()
         awaiting[id] = decision
-        report(id, score, levelDb, responding, foreground = foreground, clarity = clarity)
+        report(id, score, levelDb, responding, foreground = foreground, clarity = clarity, overlap = overlap)
         val winner = withTimeoutOrNull(DECISION_TIMEOUT_MS.milliseconds) { decision.await() }
         awaiting.remove(id)
 
         if (winner == null) {
+            if (overlap) return false
             Timber.w("VacaUdpBroadcast: no decision from master $masterId, starting anyway")
             if (!isMaster) lastMasterSeen = 0L // forces a new election
             publishVote(WakeVote.solo(config.uuid, WakeVote.RULE_NO_DECISION, config.wakeWord, score, levelDb, responding))
@@ -420,14 +423,14 @@ class VacaUdpBroadcast(
      * speaker standing next to it), and returns whether this device should answer after all. Never
      * answers on its own: no other device, no master, or no decision in time all mean no.
      */
-    suspend fun reportNearMiss(score: Float, levelDb: Float?): Boolean {
+    suspend fun reportNearMiss(score: Float, levelDb: Float?, clarity: Int? = null): Boolean {
         if (levelDb == null || !config.wakeWordArbitrationEnabled || key(config.wakeWord).isEmpty() || masterId == null) return false
         if (presence.competitors(config.wakeWord, config.uuid).isEmpty()) return false
         val id = "${config.uuid}-${detectionCounter.incrementAndGet()}"
         val decision = CompletableDeferred<String>()
         awaiting[id] = decision
         ownNearMisses.add(id)
-        report(id, score, levelDb, responding = false, near = true)
+        report(id, score, levelDb, responding = false, near = true, clarity = clarity)
         val winner = withTimeoutOrNull(DECISION_TIMEOUT_MS.milliseconds) { decision.await() }
         awaiting.remove(id)
         ownNearMisses.remove(id)
@@ -441,12 +444,12 @@ class VacaUdpBroadcast(
     }
 
     /** Sends this device's report of the wake word to the master, or hands it over if this is the master. */
-    private fun report(id: String, score: Float, levelDb: Float?, responding: Boolean, near: Boolean = false, foreground: Boolean = false, clarity: Int? = null) {
+    private fun report(id: String, score: Float, levelDb: Float?, responding: Boolean, near: Boolean = false, foreground: Boolean = false, clarity: Int? = null, overlap: Boolean = false) {
         val threshold = config.detectionThreshold
         if (isMaster) {
             collectDetection(
                 key(config.wakeWord),
-                WakeWordArbiter.Contender(id, config.uuid, score, levelDb, config.wakeWord, responding, near, threshold, foreground, clarity)
+                WakeWordArbiter.Contender(id, config.uuid, score, levelDb, config.wakeWord, responding, near, threshold, foreground, clarity, overlap)
             )
         } else {
             send(VacaBroadcastType.WAKE_DETECTION, buildJsonObject {
@@ -458,6 +461,7 @@ class VacaUdpBroadcast(
                 if (responding) put(DATA_RESPONDING, JsonPrimitive(true))
                 if (near) put(DATA_NEAR, JsonPrimitive(true))
                 if (foreground) put(DATA_FOREGROUND, JsonPrimitive(true))
+                if (overlap) put(DATA_OVERLAP, JsonPrimitive(true))
                 if (clarity != null) put(DATA_CLARITY, JsonPrimitive(clarity))
             })
         }
@@ -487,23 +491,8 @@ class VacaUdpBroadcast(
      */
     private fun collectDetection(group: String, detection: WakeWordArbiter.Contender) {
         if (group.isEmpty()) return
-        var lateWinner: String? = null
-        var opensWindow = false
-        var everyoneReported = false
-        synchronized(pending) {
-            val list = pending[group]
-            if (list != null) {
-                list.add(detection)
-            } else {
-                lateWinner = arbiter.lateVerdict(group)
-                if (lateWinner == null) {
-                    pending[group] = mutableListOf(detection)
-                    opensWindow = true
-                }
-            }
-            pending[group]?.let { everyoneReported = hasEveryoneReported(it) }
-        }
-        lateWinner?.let { winner ->
+        val arrival = rounds.collect(group, detection, ::hasEveryoneReported)
+        arrival.late?.let { winner ->
             Timber.i("VacaUdpBroadcast: ${detection.sender} reported after the decision (${detection.levelDb?.let { "%.1f".format(it) } ?: "?"} dB, score ${"%.2f".format(detection.score)}), telling it it lost")
             send(VacaBroadcastType.WAKE_DECISION, decisionData(winner, listOf(detection), WakeVote.RULE_LATE, late = true))
             if (detection.sender == config.uuid) {
@@ -515,15 +504,13 @@ class VacaUdpBroadcast(
             completeAwaiting(winner, listOf(detection.id)) // our own broadcasts don't loop back to us
             return
         }
-        if (opensWindow) scope.launch {
+        val round = arrival.round ?: return
+        if (arrival.full) {
+            decide(round)
+        } else if (arrival.open) scope.launch {
             delay(DECISION_WINDOW_MS.milliseconds)
-            decide(group)
+            decide(round)
         }
-        // No point waiting for devices that have nothing to report. A device that is responding still
-        // waits for the others, as one that heard it much louder takes it. The window's timer then
-        // finds nothing left to decide (a new window can't open for [WakeWordArbiter.LATE_ARRIVAL_MS]
-        // after a decision).
-        if (everyoneReported) decide(group)
     }
 
     /**
@@ -537,11 +524,11 @@ class VacaUdpBroadcast(
         return reports.filterNot { it.near }.map { it.sender }.toSet().containsAll(expected)
     }
 
-    /** Master: picks the detection that answers for wake word [groupKey] and announces it. */
-    private fun decide(groupKey: String) {
-        val detections = synchronized(pending) { pending.remove(groupKey) } ?: return
-        if (detections.isEmpty()) return
-        val decision = arbiter.decide(groupKey, detections)
+    /** Record the verdict before accepting late reports. Never send while locked. */
+    private fun decide(round: WakeRounds.Round) {
+        val closed = rounds.finish(round) ?: return
+        val detections = closed.reports
+        val decision = closed.decision
         val reports = detections.joinToString { d ->
             "${d.sender.take(8)} ${d.levelDb?.let { "%.1f".format(it) } ?: "?"} dB, score ${"%.2f".format(d.score)}" +
                 (d.threshold?.let { " (threshold ${"%.2f".format(it)})" } ?: "") +

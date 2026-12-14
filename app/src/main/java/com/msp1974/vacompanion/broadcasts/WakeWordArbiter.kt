@@ -56,6 +56,7 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
         val threshold: Float? = null,
         val foreground: Boolean = false,
         val clarity: Int? = null,
+        val overlap: Boolean = false,
     )
 
     /** Which of the rules in the class notes picked the winner. [key] is the name sent to Home Assistant. */
@@ -72,6 +73,8 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
         SCORE_BY_MARGIN("score_by_margin"),
         FOREGROUND("foreground"),
         CLEAR_SPEECH("clear_speech"),
+        BACKGROUND_REJECTED("background_rejected"),
+        DIRECT_OVER_OVERLAP("direct_over_overlap"),
         CONTINUATION("continuation"),
         /** Rule 3: it last handled this wake word. */
         LAST_HANDLER("last_handler"),
@@ -154,21 +157,32 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
         /** Applies the rules above and says which one chose. Null if nobody should answer. */
         fun pickWithRule(contenders: List<Contender>, lastHandler: String?, recent: Boolean = false): Picked? {
             // A near miss doesn't count once the same device has reported the wake word itself.
-            val heard = contenders.filterNot { it.near }
-            if (heard.isEmpty()) return null
-            val heardBy = heard.map { it.sender }.toSet()
-            val nearMisses = contenders.filter { it.near && it.sender !in heardBy }
+            val full = contenders.filterNot { it.near }.distinctBy { it.id }
+            if (full.isEmpty()) return null
+            // The optional overlap path may fill a miss but never take a
+            // request away from a regular detection on a different Portal.
+            val heard = full.filterNot { it.overlap }.ifEmpty { full }
+            val heardBy = full.map { it.sender }.toSet()
+            // A loud TV or music bed is not a nearby speaker. Retain the old rule
+            // for peers that did not include any contrast measurement.
+            val nearMisses = contenders.filter {
+                it.near && it.sender !in heardBy && (it.clarity == null || it.clarity >= 6)
+            }
             val levels = (heard + nearMisses).all { it.levelDb != null }
 
             // A near miss wins only by being clearly the loudest of everyone.
             if (levels && nearMisses.isNotEmpty()) {
                 val all = heard + nearMisses
                 val loudest = all.maxBy { it.levelDb!! }
-                if (loudest.near && all.none { it !== loudest && it.levelDb!! >= loudest.levelDb!! - LEVEL_MARGIN_DB }) {
+                if (loudest.near && all.none {
+                        it !== loudest && it.levelDb!! >= loudest.levelDb!! -
+                            (if (it.responding) RESPONDING_MARGIN_DB else LEVEL_MARGIN_DB)
+                    }) {
                     return Picked(loudest, Rule.NEAR_MISS_LOUDEST)
                 }
             }
-            if (heard.size == 1) return Picked(heard.first(), Rule.ONLY_ONE_HEARD)
+            if (heard.size == 1) return Picked(heard.first(),
+                if (heard.size < full.size) Rule.DIRECT_OVER_OVERLAP else Rule.ONLY_ONE_HEARD)
 
             // Rule 0: a device that is responding gets the wake word, unless another heard it much louder.
             val responding = heard.filter { it.responding }
@@ -179,6 +193,22 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
                     responding.filter { it.levelDb!! >= loudest - RESPONDING_MARGIN_DB }.ifEmpty { heard }
                 }
                 else -> responding
+            }
+            // In a two-way contest the room with sustained foreground speech
+            // may beat a moderately louder, nearly steady source. Require
+            // agreement on signal, score and a margin beyond normal noise.
+            if (candidates.size == 2 && responding.isEmpty() && candidates.all {
+                    it.levelDb?.isFinite() == true && it.clarity != null && it.score.isFinite()
+                }) {
+                val clear = candidates.maxBy { it.clarity!! }
+                val noisy = candidates.first { it !== clear }
+                val delta = noisy.levelDb!! - clear.levelDb!!
+                val strength = scoreOf(candidates)
+                if (clear.clarity!! >= 12 && noisy.clarity!! <= 3 && !noisy.foreground &&
+                    clear.foreground && delta > LEVEL_MARGIN_DB && delta <= 6f &&
+                    strength(noisy) - strength(clear) < SCORE_MARGIN - SCORE_EPSILON) {
+                    return Picked(clear, Rule.BACKGROUND_REJECTED)
+                }
             }
             val usable = if (candidates.all { it.levelDb != null }) {
                 val loudest = candidates.maxOf { it.levelDb!! }

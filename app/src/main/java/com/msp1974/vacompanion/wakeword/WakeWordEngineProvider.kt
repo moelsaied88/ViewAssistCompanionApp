@@ -21,7 +21,9 @@ abstract class WakeWordEngineProvider {
         val timestamp: Long = System.currentTimeMillis(),
         val verifyPlayback: Boolean = false,
         val companionScore: Float? = null,
-        val verifyPair: Boolean = false
+        val verifyPair: Boolean = false,
+        val overlapScore: Float? = null,
+        val verifyOverlap: Boolean = false
     )
 
     open fun start(): Flow<AudioResult>? {

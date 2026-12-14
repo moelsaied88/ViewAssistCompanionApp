@@ -504,7 +504,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 override suspend fun onNearMiss(detection: WakeWordEngineProvider.WakeWordDetection, levelDb: Float?) {
                     val broadcast = VacaUdpBroadcast.instance ?: return
                     if (levelDb == null || config.isMuted || isResponding() || arbitratingWakeWord || audioPipeline != null) return
-                    scope.launch { answerNearMiss(broadcast, detection, levelDb) }
+                    val lift = WakePreview.clarity(microphone.level.wakeLevels(), microphone.outputLevel.wakeLevels())
+                    scope.launch { answerNearMiss(broadcast, detection, levelDb, lift) }
                 }
 
                 override fun canVerifyPlayback(): Boolean =
@@ -643,11 +644,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         broadcast: VacaUdpBroadcast,
         detection: WakeWordEngineProvider.WakeWordDetection,
         levelDb: Float,
+        clarity: Int?,
     ) {
         syncPreRoll()
         val buffer = if (preRoll.isRunning) DetectionBuffer(preRoll) else DetectionBuffer(microphone.audio, scope)
         val won = try {
-            broadcast.reportNearMiss(detection.score, levelDb)
+            broadcast.reportNearMiss(detection.score, levelDb, clarity)
         } catch (e: Exception) {
             Timber.w("Near miss report failed: ${e.message}")
             false
@@ -836,6 +838,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 foreground = !recovered && !WakePreview.backgroundRisk(levels, processed) && levels.foreground(config.lookToTalkActiveThreshold != null) &&
                     (!playing || PlaybackWake.foreground(levels, processed)),
                 clarity = if (spoken && !recovered) WakePreview.clarity(levels, processed) else null,
+                overlap = detection.verifyOverlap,
                 duck = duck,
             ) ?: true
             val accepted = WakePreview.mayStream(won, spoken, config.isMuted, clientId.isNotEmpty())

@@ -44,6 +44,26 @@ object PlaybackWake {
         return event.copy(score = maxOf(event.score, recent), verifyPair = true)
     }
 
+    /** Complement the strict pair only with a strong primary near miss. No
+     * shortcut in quiet, at high sensitivity thresholds, or on a single path.
+     * Keep the original wake audio and require the normal checked pipeline.
+     */
+    fun recoverOverlap(
+        event: WakeWordDetection, threshold: Float, raw: WakeLevels, clean: WakeLevels,
+    ): WakeWordDetection? {
+        val primary = event.overlapScore ?: return null
+        if (event.wakeWordId != "hey_jarvis" || event.detected || event.score !in 0f..1f ||
+            threshold !in 0f..0.85f || primary !in maxOf(0.60f, threshold - 0.20f)..1f ||
+            primary >= threshold || event.score >= threshold) return null
+        fun supported(x: WakeLevels, minimum: Float): Boolean {
+            val floor = x.ambient ?: return false
+            val voice = x.speech ?: return false
+            return floor in -48f..0f && voice in minimum..0f && voice - floor >= 3.5f
+        }
+        if (!supported(raw, -35f) || !supported(clean, -32f)) return null
+        return event.copy(score = maxOf(primary, event.score), verifyPair = true, verifyOverlap = true)
+    }
+
     // Only the Portal hearing a strong foreground candidate may dip its
     // own music before the result. Group ducking remains winner-only.
     fun earlyDuck(event: WakeWordDetection, raw: WakeLevels, processed: WakeLevels): Boolean {

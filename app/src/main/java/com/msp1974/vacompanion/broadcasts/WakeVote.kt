@@ -150,7 +150,9 @@ class WakeVote(
         }
 
         private fun sorted(entries: List<Entry>) =
-            entries.sortedWith(compareByDescending<Entry> { it.levelDb ?: Float.NEGATIVE_INFINITY }.thenBy { it.device })
+            entries.sortedWith(compareByDescending<Entry> { it.winner }.thenBy { it.near }
+                .thenByDescending { it.score ?: -1f }).distinctBy { it.device }
+                .sortedWith(compareByDescending<Entry> { it.levelDb ?: Float.NEGATIVE_INFINITY }.thenBy { it.device })
 
         private fun round1(value: Float) = (value * 10).roundToInt() / 10f
         private fun round2(value: Float) = (value * 100).roundToInt() / 100f

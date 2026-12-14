@@ -8,8 +8,13 @@ internal class JarvisAgreement {
     private val support = FloatArray(3)
     private var frames = 0
     private var hold = 0
+    // Secondary evidence, never a detection by itself. Only for a loud
+    // background with concordant, sustained level rises on both mic paths.
+    var overlapScore: Float? = null
+        private set
 
     fun observe(primary: Float, other: Float, detected: Boolean): Float? {
+        overlapScore = null
         if (primary !in 0f..1f || other !in 0f..1f) {
             reset()
             return null
@@ -23,11 +28,15 @@ internal class JarvisAgreement {
             return null
         }
         // The embedding and classifier both need real, contiguous audio history.
-        if (frames < 25 || other < 0.99f || support.sum() / 3f < 0.99f) return null
-        return previous.maxOrNull()?.takeIf { it >= 0.32f }
+        if (frames < 25 || other < 0.88f) return null
+        val confidence = minOf(other, support.sum() / 3f)
+        val recent = previous.maxOrNull() ?: return null
+        if (confidence >= 0.88f && recent >= 0.60f) overlapScore = recent
+        return recent.takeIf { confidence >= 0.99f && it >= 0.32f }
     }
 
     fun reset() {
+        overlapScore = null
         previous.fill(0f)
         support.fill(0f)
         frames = 0

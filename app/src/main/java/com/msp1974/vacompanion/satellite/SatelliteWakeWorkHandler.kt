@@ -229,11 +229,16 @@ abstract class SatelliteWakeWorkHandler(
                                 PlaybackWake.eligible(it.detection.score, threshold) && !config.wakeLevelCalibration.isActive &&
                                 canVerifyPlayback() && PlaybackWake.foreground(microphone.level.wakeLevels(), microphone.outputLevel.wakeLevels())
                             val direct = it.detection.detected && it.detection.score >= threshold
-                            val pair = if (!direct && !verifyPlayback && it.detection.companionScore != null &&
+                            val pair = if (!direct && !verifyPlayback &&
+                                (it.detection.companionScore != null || it.detection.overlapScore != null) &&
                                 margin == null && config.wakeWordEngine == "livekit" &&
                                 !config.wakeLevelCalibration.isActive && canVerifyPlayback()) {
-                                PlaybackWake.recoverPair(it.detection, microphone.level.wakeLevels(),
-                                    microphone.outputLevel.wakeLevels(), playback)
+                                val raw = microphone.level.wakeLevels()
+                                val clean = microphone.outputLevel.wakeLevels()
+                                PlaybackWake.recoverPair(it.detection, raw, clean, playback)
+                                    ?: if (config.lookToTalkActiveThreshold == null) {
+                                        PlaybackWake.recoverOverlap(it.detection, config.wakeWordThreshold, raw, clean)
+                                    } else null
                             } else null
                             val verifyPair = pair != null
                             val detected = direct || verifyPlayback || verifyPair
@@ -294,7 +299,8 @@ abstract class SatelliteWakeWorkHandler(
                                         detectionCooldowns[it.detection.wakeWordId] = now
                                     } else {
                                         Timber.i("Wake word detected: ${it.detection.wakeWord} (mic level $levelText)")
-                                        if (verifyPair) Timber.i("Jarvis companion agreed, requesting wake verification")
+                                        if (accepted.verifyOverlap) Timber.i("Jarvis overlap candidate, requesting wake verification")
+                                        else if (verifyPair) Timber.i("Jarvis companion agreed, requesting wake verification")
                                         wakeWordDetected(accepted)
                                         detectionCooldowns[it.detection.wakeWordId] = now
                                     }
