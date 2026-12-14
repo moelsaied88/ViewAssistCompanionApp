@@ -44,5 +44,14 @@ object PlaybackWake {
         return event.copy(score = maxOf(event.score, recent), verifyPair = true)
     }
 
+    // Only the Portal hearing a strong foreground candidate may dip its
+    // own music before the result. Group ducking remains winner-only.
+    fun earlyDuck(event: WakeWordDetection, raw: WakeLevels, processed: WakeLevels): Boolean {
+        if (event.wakeWordId != "hey_jarvis" || (!event.verifyPair && !event.verifyPlayback)) return false
+        if (event.verifyPair && maskedVoice(raw, processed, event.score)) return true
+        return event.score in 0.78f..1f && foreground(raw, processed) &&
+            (processed.rise ?: MISSING_DB) >= 11f && (processed.speech ?: MISSING_DB) >= -32f
+    }
+
     private const val MISSING_DB = -120f
 }

@@ -278,7 +278,11 @@ abstract class SatelliteWakeWorkHandler(
                                 val now = System.currentTimeMillis()
                                 val lastDetection = detectionCooldowns[it.detection.wakeWordId]
 
-                                if (lastDetection == null || detectionCooldownMs == 0L || now - lastDetection >= detectionCooldownMs) {
+                                val earlyRepeat = margin != null && direct && lastDetection != null &&
+                                    config.echoCancellation && !config.isMuted && !config.wakeLevelCalibration.isActive &&
+                                    ReplyOverlap.earlyRepeat(now - lastDetection, microphone.level.wakeLevels(),
+                                        microphone.outputLevel.wakeLevels())
+                                if (lastDetection == null || detectionCooldownMs == 0L || now - lastDetection >= detectionCooldownMs || earlyRepeat) {
                                     // Measured on the raw microphone, before gain control.
                                     val rawLevel = microphone.level.peakDbfs(MicLevelMonitor.WAKE_WORD_WINDOW_MS)
                                     val micLevel = MicLevelMonitor.calibrated(rawLevel, config.wakeLevelOffsetDb)

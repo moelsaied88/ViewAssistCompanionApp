@@ -144,6 +144,8 @@ abstract class SatelliteAudioPipeline(
     private var replyText: String? = null
     private var replyBytes = 0L
     private var replyBytesPerMs = 0
+    private var overlap: ReplyOverlap? = null
+    protected open fun nearbyDuringReply(): Boolean = false
     private var replyPeak = 0
     // Whether this reply is shown and not spoken (do not disturb); decided once, as it arrives.
     @Volatile private var replySilent: Boolean? = null
@@ -455,6 +457,10 @@ abstract class SatelliteAudioPipeline(
         val width = msg.getProp("width").toInt()
         val channels = msg.getProp("channels").toInt()
         replyBytesPerMs = rate * width * channels / 1000
+        overlap = if (pipelineStartMode == PipelineStartMode.WAKE_WORD_DETECTED ||
+            pipelineStartMode == PipelineStartMode.CONTINUE_CONVERSATION) {
+            ReplyOverlap(rate, width, channels)
+        } else null
         if (isReplySilent()) {
             // Nothing to play: the stages still move on as usual, so the pipeline ends normally.
             pipelineStage = PipelineStage.STARTING_TTS
@@ -488,7 +494,10 @@ abstract class SatelliteAudioPipeline(
             try {
                 // Timed as the audio is handed over; logged after, so the log does not delay it.
                 val firstAudio = replyTiming.onAudioWritten()
-                mediaManager.voicePlayer.writeData(event.payload)
+                val pcm = overlap?.mix(event.payload, android.os.SystemClock.elapsedRealtime(),
+                    config.bargeIn && config.echoCancellation && !config.isMuted, ::nearbyDuringReply)
+                    ?: event.payload
+                mediaManager.voicePlayer.writeData(pcm)
                 firstAudio?.let { Timber.i(it) }
                 replyBytes += event.payload.size
                 // Only until it is clearly not silent; no need to look at every sample after that.

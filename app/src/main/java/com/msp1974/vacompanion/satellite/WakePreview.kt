@@ -32,6 +32,15 @@ object WakePreview {
         return minOf(a, b).coerceIn(0f, 24f).toInt()
     }
 
+    // In a busy room a strong score alone cannot grant the local shortcut.
+    // Require server verification, preserving the full detection path.
+    fun backgroundRisk(raw: WakeLevels, clean: WakeLevels): Boolean {
+        val rawRise = raw.rise ?: return false
+        val cleanRise = clean.rise ?: return false
+        val busy = (raw.ambient ?: -120f) >= -43f || (clean.ambient ?: -120f) >= -43f
+        return busy && (rawRise < 8f || cleanRise < 7f)
+    }
+
     fun mayStream(won: Boolean, spoken: Boolean, muted: Boolean, connected: Boolean): Boolean =
         won && connected && (!spoken || !muted)
 }

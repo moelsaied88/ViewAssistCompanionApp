@@ -16,7 +16,7 @@ import timber.log.Timber
 
 /** A second opinion for the bundled phrase only. One thread owns all secondary model
  * resources. No second microphone or recorder, and no blocking of the primary stream.
- * An overload drops this path. A new subscription (including unmute) starts fresh.
+ * Transient overloads cool down locally. Persistent overload falls back to LiveKit.
  */
 internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, model: WakeWordWithId) {
     private class Frame(val index: Long, val at: Long, val audio: ShortArray, val score: Float, val detected: Boolean)
@@ -69,11 +69,11 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
         val history = Array(1) { Array(16) { FloatArray(96) } }
         var last = -1L
         var lastTime = -1L
-        var overruns = 0
+        val budget = CompanionBudget()
         var contiguous = 0
         var lastReport = -1L
         for (f in incoming) {
-            if (SystemClock.elapsedRealtime() - f.at > 150L) continue
+            if (!budget.accepts(f.at) || SystemClock.elapsedRealtime() - f.at > 150L) continue
             if (last + 1 != f.index || f.at - lastTime > 180L) {
                 agreement.reset()
                 contiguous = 0
@@ -100,11 +100,26 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
                 Timber.i("Jarvis companion processing LiveKit frames")
                 lastReport = begin
             }
-            if (match != null) result.set(Match(f.index, f.at, match))
-            overruns = if (SystemClock.elapsedRealtime() - begin > 35L) overruns + 1 else maxOf(0, overruns - 1)
-            if (overruns >= 5) {
-                Timber.w("Jarvis companion exceeded inference budget, continuing with LiveKit")
-                return
+            val end = SystemClock.elapsedRealtime()
+            when (budget.observe(end, end - begin)) {
+                CompanionBudget.Step.CONTINUE -> {
+                    if (match != null && end - f.at <= 150L) result.set(Match(f.index, f.at, match))
+                }
+                CompanionBudget.Step.COOL_DOWN -> {
+                    // Drain the channel without running inference. Invalidate feature
+                    // history and require 25 contiguous fresh frames on the next run.
+                    result.set(null)
+                    last = -1L
+                    lastReport = -1L
+                    agreement.reset()
+                    contiguous = 0
+                    pcm.fill(0f)
+                    Timber.i("Jarvis companion cooling down, LiveKit still active")
+                }
+                CompanionBudget.Step.FALL_BACK -> {
+                    Timber.w("Jarvis companion exceeded inference budget, continuing with LiveKit")
+                    return
+                }
             }
         }
     }

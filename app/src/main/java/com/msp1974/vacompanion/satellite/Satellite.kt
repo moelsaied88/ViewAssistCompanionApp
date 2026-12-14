@@ -799,7 +799,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             val check = WakeCheckPolicy.needsCheck(
                 config.skipWakeCheckWhenSure, detection.score, config.wakeWordThreshold,
                 closeFaceLooking = config.lookToTalkActiveThreshold != null,
-                nearMiss = recovered || kept != null,
+                nearMiss = recovered || kept != null || WakePreview.backgroundRisk(levels, processed),
                 riseDb = levels.rise,
             )
             if (spoken && kept == null && preRoll.isRunning && !check) {
@@ -818,9 +818,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             val duck = !recovered && WakeDuckPolicy.isConfirmedWake(detection.wakeWordId, detection.score, config.wakeWordThreshold)
             preview = WakePreview.show(spoken, config.isMuted, duck && !check && kept == null, playing, levels, processed)
             if (preview) listeningIndicator.update(WakePreview.OWNER, true)
-            val pairedMusic = playing && detection.verifyPair && kept == null &&
-                PlaybackWake.maskedVoice(levels, processed, detection.score)
-            if (duck || pairedMusic) LocalWakeDuck.hold(config)
+            val earlyMusic = playing && kept == null && !config.isMuted &&
+                PlaybackWake.earlyDuck(detection, levels, processed)
+            if (duck || earlyMusic) LocalWakeDuck.hold(config)
             else Timber.i("Wake (${detection.wakeWordId}, score=${detection.score}) not a confirmed wake word, music left as it is")
             // With "chime only when answering", the sound waits until this device has won, so a
             // device that doesn't answer stays silent.
@@ -833,7 +833,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 voteLevel,
                 contest = contest && detection.wakeWordId != "manual_wake",
                 // Only send a vote, never a face, distance or microphone history.
-                foreground = !recovered && levels.foreground(config.lookToTalkActiveThreshold != null) &&
+                foreground = !recovered && !WakePreview.backgroundRisk(levels, processed) && levels.foreground(config.lookToTalkActiveThreshold != null) &&
                     (!playing || PlaybackWake.foreground(levels, processed)),
                 clarity = if (spoken && !recovered) WakePreview.clarity(levels, processed) else null,
                 duck = duck,
@@ -960,6 +960,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         runCatching {
             wakeWordHandler?.engine?.setMuted(muted)
             preRoll.setMuted(muted)
+            microphone.level.reset()
+            microphone.outputLevel.reset()
         }.onFailure { e ->
             Timber.e(e, "Error setting wake word engine muted=$muted")
         }
@@ -1004,6 +1006,13 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             // A pipeline already replaced by a newer one (its teardown running late) must leave the
             // newer one's kept audio and state alone.
             private val superseded get() = audioPipeline.let { it != null && it !== this }
+
+            override fun nearbyDuringReply(): Boolean {
+                if (superseded || this@Satellite.audioPipeline !== this ||
+                    mediaManager.alarmPlayer.isSounding() || !mediaManager.voicePlayer.isPlaying()) return false
+                val mic = this@Satellite.microphone
+                return ReplyOverlap.nearby(mic.level.onsetLevels(), mic.outputLevel.onsetLevels())
+            }
 
             override fun onStateChange(state: PipelineStage) {
                 Timber.d("Audio pipeline state: $state")

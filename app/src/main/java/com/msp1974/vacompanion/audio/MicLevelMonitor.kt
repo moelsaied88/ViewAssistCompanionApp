@@ -19,6 +19,7 @@ class MicLevelMonitor {
 
     private val frames = ArrayDeque<Frame>()
     private var framesMs = 0f
+    private val roomNoise = RoomNoise()
 
     @Synchronized
     fun update(frame: ShortArray, sampleRate: Int = VACAAudioFormat.SAMPLE_RATE_HZ) {
@@ -33,6 +34,7 @@ class MicLevelMonitor {
         val levelDb = (10 * log10(sum / frame.size + 1e-12)).toFloat().coerceAtLeast(FLOOR_DBFS)
         val durationMs = frame.size * 1000f / sampleRate
 
+        roomNoise.add(sum / frame.size, durationMs)
         frames.addLast(Frame(durationMs, levelDb, frame.size, clipped))
         framesMs += durationMs
         while (framesMs > HISTORY_MS && frames.size > 1) framesMs -= frames.removeFirst().durationMs
@@ -82,8 +84,37 @@ class MicLevelMonitor {
         val history = earlier.sumOf { it.durationMs.toDouble() }.toFloat()
         return WakeLevels(
             sustained(recent, 160f) ?: peakDbfs(1440L),
-            if (history >= 800f) sustained(earlier, history / 2) else null,
+            if (history >= 800f) roomNoise.floor(sustained(earlier, history / 2)) else null,
         )
+    }
+
+    /** Short, non-overlapping windows for a person starting to talk over TTS.
+     * Require at least 150 ms of real energy, independent of the frame size.
+     */
+    @Synchronized
+    fun onsetLevels(): WakeLevels {
+        var age = 0f
+        var background = 0f
+        var power = 0.0
+        val recent = mutableListOf<Frame>()
+        for (i in frames.indices.reversed()) {
+            val f = frames[i]
+            if (age < 320f) recent += f
+            if (age >= 400f) {
+                background += f.durationMs
+                power += Math.pow(10.0, f.levelDb / 10.0) * f.durationMs
+            }
+            age += f.durationMs
+            if (age >= 1040f) break
+        }
+        if (background < 560f) return WakeLevels(null, null)
+        val base = (10 * log10(power / background + 1e-12)).toFloat()
+        var duration = 0f
+        for (f in recent.sortedByDescending { it.levelDb }) {
+            duration += f.durationMs
+            if (duration >= 150f) return WakeLevels(f.levelDb, base)
+        }
+        return WakeLevels(null, null)
     }
 
     data class WakeLevels(val speech: Float?, val ambient: Float?) {
@@ -126,6 +157,7 @@ class MicLevelMonitor {
 
     @Synchronized
     fun reset() {
+        roomNoise.reset()
         frames.clear()
         framesMs = 0f
     }
