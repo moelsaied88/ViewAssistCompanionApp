@@ -8,7 +8,7 @@ package com.msp1974.vacompanion.satellite
  * no wake word audio to check.
  *
  * Sure means someone close is looking at the device (look to talk sees a face within about a
- * metre), or the score cleared the usual threshold by [SURE_MARGIN]. Borderline detections, near
+ * metre), or the score cleared a margin bounded by the remaining score range. Borderline detections, near
  * misses and anything heard with the setting off are always checked. Pure logic.
  */
 object WakeCheckPolicy {
@@ -22,9 +22,15 @@ object WakeCheckPolicy {
         usualThreshold: Float,
         closeFaceLooking: Boolean,
         nearMiss: Boolean = false,
+        riseDb: Float? = null,
     ): Boolean {
-        if (!skipWhenSure || nearMiss) return true
+        if (!skipWhenSure || nearMiss || score !in 0f..1f || usualThreshold !in 0f..1f) return true
         if (closeFaceLooking) return false
-        return score < usualThreshold + SURE_MARGIN
+        if (riseDb != null && riseDb < 6f) return true
+        // At 0.95 the old cutoff was an unreachable 1.02. Require half the remaining
+        // headroom at high settings and keep a full-scale threshold strict.
+        if (usualThreshold >= 1f) return true
+        val margin = minOf(SURE_MARGIN, (1f - usualThreshold) / 2)
+        return score < usualThreshold + margin
     }
 }

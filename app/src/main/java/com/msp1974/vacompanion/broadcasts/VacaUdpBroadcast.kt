@@ -146,6 +146,7 @@ class VacaUdpBroadcast(
         const val DATA_WAKE_WORD = "wake_word"
         const val DATA_RESPONDING = "responding"
         const val DATA_NEAR = "near"
+        const val DATA_FOREGROUND = "foreground"
 
         // How often every device says it is still here. Peers are dropped after PeerPresence.PEER_TIMEOUT_MS.
         private const val PRESENCE_INTERVAL_MS = 10_000L
@@ -226,9 +227,10 @@ class VacaUdpBroadcast(
             val wakeWord = msg.data[DATA_WAKE_WORD]?.jsonPrimitive?.contentOrNull
             val responding = msg.data[DATA_RESPONDING]?.jsonPrimitive?.booleanOrNull ?: false
             val near = msg.data[DATA_NEAR]?.jsonPrimitive?.booleanOrNull ?: false
+            val foreground = msg.data[DATA_FOREGROUND]?.jsonPrimitive?.booleanOrNull ?: false
             val threshold = msg.data[DATA_THRESHOLD]?.jsonPrimitive?.floatOrNull
             if (isMaster) {
-                collectDetection(key(wakeWord), WakeWordArbiter.Contender(id, msg.senderId, score, level, wakeWord, responding, near, threshold))
+                collectDetection(key(wakeWord), WakeWordArbiter.Contender(id, msg.senderId, score, level, wakeWord, responding, near, threshold, foreground))
             }
         }
         addHandler(VacaBroadcastType.WAKE_DECISION) { msg ->
@@ -368,6 +370,7 @@ class VacaUdpBroadcast(
         responding: Boolean = false,
         // False: the winner doesn't tell its duck group to duck (only a confirmed spoken wake word does).
         duck: Boolean = true,
+        foreground: Boolean = false,
     ): Boolean {
         val wakeWordKey = key(config.wakeWord)
         if (!contest || !config.wakeWordArbitrationEnabled || wakeWordKey.isEmpty() || masterId == null) {
@@ -391,7 +394,7 @@ class VacaUdpBroadcast(
         val id = "$me-${detectionCounter.incrementAndGet()}"
         val decision = CompletableDeferred<String>()
         awaiting[id] = decision
-        report(id, score, levelDb, responding)
+        report(id, score, levelDb, responding, foreground = foreground)
         val winner = withTimeoutOrNull(DECISION_TIMEOUT_MS.milliseconds) { decision.await() }
         awaiting.remove(id)
 
@@ -435,12 +438,12 @@ class VacaUdpBroadcast(
     }
 
     /** Sends this device's report of the wake word to the master, or hands it over if this is the master. */
-    private fun report(id: String, score: Float, levelDb: Float?, responding: Boolean, near: Boolean = false) {
+    private fun report(id: String, score: Float, levelDb: Float?, responding: Boolean, near: Boolean = false, foreground: Boolean = false) {
         val threshold = config.detectionThreshold
         if (isMaster) {
             collectDetection(
                 key(config.wakeWord),
-                WakeWordArbiter.Contender(id, config.uuid, score, levelDb, config.wakeWord, responding, near, threshold)
+                WakeWordArbiter.Contender(id, config.uuid, score, levelDb, config.wakeWord, responding, near, threshold, foreground)
             )
         } else {
             send(VacaBroadcastType.WAKE_DETECTION, buildJsonObject {
@@ -451,6 +454,7 @@ class VacaUdpBroadcast(
                 put(DATA_THRESHOLD, JsonPrimitive(threshold))
                 if (responding) put(DATA_RESPONDING, JsonPrimitive(true))
                 if (near) put(DATA_NEAR, JsonPrimitive(true))
+                if (foreground) put(DATA_FOREGROUND, JsonPrimitive(true))
             })
         }
     }

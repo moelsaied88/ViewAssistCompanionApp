@@ -2,7 +2,7 @@ name: Portal voice unit tests
 
 on:
   push:
-    branches: ['codex/portal-voice-android']
+    branches: ['codex/portal-voice-android', 'codex/portal-wake-playback']
 
 permissions:
   contents: read
@@ -40,3 +40,25 @@ jobs:
 
       - name: Unit tests
         run: chmod +x ./gradlew && ./gradlew testDebugUnitTest
+
+      - name: Assemble and verify isolated candidate
+        run: |
+          ./gradlew assembleDebug
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs app/build/outputs/apk/debug/*.apk
+          "$tools/aapt" dump badging app/build/outputs/apk/debug/*.apk | head -1
+          sha256sum app/build/outputs/apk/debug/*.apk
+          python3 - <<'PYCODE'
+          import glob, xml.etree.ElementTree as ET
+          suites = [ET.parse(path).getroot() for path in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')]
+          assert any('PortalListening' in suite.get('name') for suite in suites)
+          for field in ('tests', 'failures', 'errors', 'skipped'):
+              print(field, sum(int(suite.get(field)) for suite in suites))
+          PYCODE
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portal-wake-candidate
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 7
+          if-no-files-found: error

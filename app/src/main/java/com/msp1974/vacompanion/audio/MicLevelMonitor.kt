@@ -57,6 +57,54 @@ class MicLevelMonitor {
     }
 
     /**
+     * Recent sustained speech and the room before the phrase. Weight by time so both 10 ms
+     * capture and 80 ms model frames work. The two windows do not overlap. No PCM is retained.
+     */
+    @Synchronized
+    fun wakeLevels(): WakeLevels {
+        val recent = mutableListOf<Frame>()
+        val earlier = mutableListOf<Frame>()
+        var age = 0f
+        for (i in frames.indices.reversed()) {
+            val frame = frames[i]
+            if (age < 1440f) recent += frame
+            if (age >= 1600f) earlier += frame
+            age += frame.durationMs
+        }
+        fun sustained(window: List<Frame>, duration: Float): Float? {
+            var covered = 0f
+            for (frame in window.sortedByDescending { it.levelDb }) {
+                covered += frame.durationMs
+                if (covered >= duration) return frame.levelDb
+            }
+            return null
+        }
+        val history = earlier.sumOf { it.durationMs.toDouble() }.toFloat()
+        return WakeLevels(
+            sustained(recent, 160f) ?: peakDbfs(1440L),
+            if (history >= 800f) sustained(earlier, history / 2) else null,
+        )
+    }
+
+    data class WakeLevels(val speech: Float?, val ambient: Float?) {
+        val rise: Float? get() = if (speech != null && ambient != null) speech - ambient else null
+
+        // A single knock cannot win the vote. Also discount steady sound, especially the
+        // Portal's own speaker. Keep the original peak for calibration and reply volume.
+        fun voteDbfs(playing: Boolean): Float? {
+            val lift = rise ?: return speech
+            val penalty = ((if (playing) 9f else 6f) - lift).coerceIn(0f, 9f)
+            return speech?.minus(penalty)
+        }
+
+        fun foreground(attended: Boolean): Boolean =
+            (rise ?: -100f) >= (if (attended) 6f else 15f) && (speech ?: -100f) >= -48f
+
+        fun followUpMinimum(): Float =
+            ((ambient ?: -100f) + 6f).coerceIn(SpeechOnsetDetector.MIN_LEVEL_DBFS, -28f)
+    }
+
+    /**
      * The share of samples, 0..1, at or within 1% of full scale over the last [windowMs] of audio.
      * Null if nothing has been heard yet.
      */

@@ -20,6 +20,7 @@ import com.msp1974.vacompanion.audio.MicLevelMonitor
 import com.msp1974.vacompanion.audio.WakeMicLevel
 import com.msp1974.vacompanion.audio.MicrophoneAudioStream
 import com.msp1974.vacompanion.audio.PreRollRing
+import com.msp1974.vacompanion.audio.SpeechOnsetDetector
 import com.msp1974.vacompanion.broadcasts.BroadcastSender
 import com.msp1974.vacompanion.broadcasts.VacaUdpBroadcast
 import com.msp1974.vacompanion.data.AvailableAlarms
@@ -506,6 +507,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     scope.launch { answerNearMiss(broadcast, detection, levelDb) }
                 }
 
+                override fun canVerifyPlayback(): Boolean =
+                    config.sendWakeWordAudio && preRoll.isRunning && closeTalkAllowed()
+
                 override fun closeTalkAllowed(): Boolean =
                     !config.isMuted && !isResponding() && !arbitratingWakeWord && audioPipeline == null &&
                         !mediaManager.alarmPlayer.isSounding()
@@ -577,6 +581,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
     // The follow-up window's audio once it is feeding a follow-up request's pipeline (see
     // openFollowUpWindow). Dropped like the wake word's kept audio.
+    @Volatile private var followUpMinimum = SpeechOnsetDetector.MIN_LEVEL_DBFS
     @Volatile private var followUpFeed: FollowUpWindow? = null
 
     // The follow-up window while it listens for speech, and how many follow-ups (requests without
@@ -775,11 +780,18 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             // takes effect from here, so a change needs no restart.
             syncPreRoll()
             val spoken = detection.wakeWordId != "manual_wake"
+            if (detection.verifyPlayback && !preRoll.isRunning) return
+            val playing = config.sendspinPlaying || MusicPlayerService.sInstance?.playingNow == true
+            val levels = microphone.level.wakeLevels()
+            val processed = microphone.outputLevel.wakeLevels()
+            val voteLevel = MicLevelMonitor.calibrated(levels.voteDbfs(playing), config.wakeLevelOffsetDb)
             // A detection this device is sure of skips Home Assistant's check: no wake word audio
             // goes with it, so the request is ready sooner. Borderline ones are still checked.
             val check = WakeCheckPolicy.needsCheck(
                 config.skipWakeCheckWhenSure, detection.score, config.wakeWordThreshold,
                 closeFaceLooking = config.lookToTalkActiveThreshold != null,
+                nearMiss = detection.verifyPlayback || kept != null,
+                riseDb = levels.rise,
             )
             if (spoken && kept == null && preRoll.isRunning && !check) {
                 Timber.i("Wake word sure (score=${detection.score}, threshold=${config.wakeWordThreshold}, face=${config.lookToTalkActiveThreshold != null}), skipping Home Assistant's check")
@@ -800,8 +812,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
             val won = VacaUdpBroadcast.instance?.arbitrateWakeWord(
                 detection.score,
-                level,
+                voteLevel,
                 contest = contest && detection.wakeWordId != "manual_wake",
+                // Only send a vote, never a face, distance or microphone history.
+                foreground = !detection.verifyPlayback && levels.foreground(config.lookToTalkActiveThreshold != null),
                 duck = duck,
             ) ?: true
             micLevel?.let { sendWakeMicLevel(it, answered = won) }
@@ -809,6 +823,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 Timber.i("Another device is nearer to the speaker, not starting audio pipeline")
                 return
             }
+            // Keep the baseline from before the command, duck and spoken reply.
+            followUpMinimum = if (spoken) processed.followUpMinimum() else SpeechOnsetDetector.MIN_LEVEL_DBFS
+            if (detection.verifyPlayback) LocalWakeDuck.hold(config)
             if (!chimeNow) {
                 // Once the devices took a while to agree, the person is likely already speaking:
                 // the sound plays without turning the microphone down, so their words aren't lost.
@@ -1075,7 +1092,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 if (audioPipeline != null || clientId.isEmpty() || config.isMuted) return@launch
                 // Still held from the request; this restarts its failsafe.
                 LocalWakeDuck.refresh(config)
-                window = FollowUpWindow(microphone.audio, scope)
+                window = FollowUpWindow(microphone.audio, scope,
+                    detector = SpeechOnsetDetector(minLevelDbfs = followUpMinimum))
                 listeningIndicator.update(windowId, true)
                 Timber.i("FollowUp: listening ${seconds}s without the wake word (follow-up ${followUpsInChain + 1} of ${FollowUpPolicy.MAX_FOLLOW_UPS}, after reply [${replied.pipelineId}])")
                 if (!window.awaitSpeech(seconds * 1000L)) {

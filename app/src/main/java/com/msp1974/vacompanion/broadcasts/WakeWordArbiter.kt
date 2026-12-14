@@ -17,6 +17,7 @@ import android.os.SystemClock
  *  1. The loudest, by calibrated mic level - the assumption being that the speaker is nearest to
  *     it - but only if it beats the next by [LEVEL_MARGIN_DB]. Devices within that margin of the
  *     loudest are too close to call and go on to the next rules.
+ *     In a close group, prefer the only device reporting clear foreground speech.
  *  2. The clearly highest wake word score: ahead of every other by [SCORE_MARGIN]. The engine heard
  *     the wake word plainly there, which beats habit.
  *  3. The device that last handled this wake word, if that was within [LAST_HANDLER_MEMORY_MS].
@@ -53,6 +54,7 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
         val near: Boolean = false,
         /** The wake word threshold in force on that device (0..1); null from a version that doesn't say. */
         val threshold: Float? = null,
+        val foreground: Boolean = false,
     )
 
     /** Which of the rules in the class notes picked the winner. [key] is the name sent to Home Assistant. */
@@ -67,6 +69,7 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
         LOUDEST_BY_MARGIN("loudest_by_margin"),
         /** Rule 2: the highest wake word score by [SCORE_MARGIN]. */
         SCORE_BY_MARGIN("score_by_margin"),
+        FOREGROUND("foreground"),
         /** Rule 3: it last handled this wake word. */
         LAST_HANDLER("last_handler"),
         /** Rule 4: the highest wake word score. */
@@ -183,6 +186,10 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
             if (usable.size == 1) {
                 // Several heard it, so one candidate means being the only one responding settled it.
                 return Picked(usable.first(), if (candidates.size == 1) Rule.RESPONDING_MARGIN else Rule.LOUDEST_BY_MARGIN)
+            }
+            // Never override a clear level advantage, an interruption or a near-miss rule.
+            if (usable.all { it.levelDb != null && !it.responding }) {
+                usable.singleOrNull { it.foreground }?.let { return Picked(it, Rule.FOREGROUND) }
             }
             val score = scoreOf(usable)
             val best = usable.maxWith(compareBy<Contender> { score(it) }.thenByDescending { it.sender })

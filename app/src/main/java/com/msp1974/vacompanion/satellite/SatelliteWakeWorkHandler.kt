@@ -9,6 +9,7 @@ import com.msp1974.vacompanion.broadcasts.BroadcastSender
 import com.msp1974.vacompanion.device.AmbientLight
 import com.msp1974.vacompanion.device.CloseTalkInDark
 import com.msp1974.vacompanion.device.DeviceManager
+import com.msp1974.vacompanion.players.MusicPlayerService
 import com.msp1974.vacompanion.utils.FirebaseManager
 import com.msp1974.vacompanion.utils.Permissions
 import com.msp1974.vacompanion.wakeword.DetectionRearmGate
@@ -48,6 +49,7 @@ interface IWakeWordHandler {
     // "Close talk in the dark" (see CloseTalkInDark): whether a score just under the threshold may
     // count as the wake word right now. False while muted, responding or already deciding.
     fun closeTalkAllowed(): Boolean = false
+    fun canVerifyPlayback(): Boolean = false
 
     suspend fun onStopWordDetected(detection: WakeWordEngineProvider.WakeWordDetection)
 
@@ -222,7 +224,11 @@ abstract class SatelliteWakeWorkHandler(
                             // leaves the threshold alone while a reply plays).
                             val margin = bargeInMargin()
                             val threshold = if (margin != null && margin > 0f) (config.wakeWordThreshold + margin).coerceAtMost(MAX_BOOSTED_THRESHOLD) else config.detectionThreshold
-                            val detected = it.detection.detected && it.detection.score >= threshold
+                            val playback = config.sendspinPlaying || MusicPlayerService.sInstance?.playingNow == true
+                            val verifyPlayback = margin == null && playback && config.wakeWordEngine == "livekit" &&
+                                PlaybackWake.eligible(it.detection.score, threshold) && !config.wakeLevelCalibration.isActive &&
+                                canVerifyPlayback() && PlaybackWake.foreground(microphone.level.wakeLevels(), microphone.outputLevel.wakeLevels())
+                            val detected = (it.detection.detected && it.detection.score >= threshold) || verifyPlayback
                             if (margin != null && it.detection.score >= threshold - BARGE_IN_LOG_BELOW) {
                                 val now = System.currentTimeMillis()
                                 if (now - lastBoostLogMs >= BARGE_IN_LOG_INTERVAL_MS) {
@@ -250,7 +256,7 @@ abstract class SatelliteWakeWorkHandler(
                                 nearMissGate.onScore(wakeWordId, it.detection.score, threshold, System.currentTimeMillis())
                             ) {
                                 val nearLevel = MicLevelMonitor.calibrated(
-                                    microphone.level.peakDbfs(MicLevelMonitor.WAKE_WORD_WINDOW_MS), config.wakeLevelOffsetDb
+                                    microphone.level.wakeLevels().voteDbfs(playback), config.wakeLevelOffsetDb
                                 )
                                 Timber.i("Near miss: ${it.detection.wakeWord} score %.2f under threshold %.2f (mic level %s)".format(
                                     it.detection.score, threshold, nearLevel?.let { l -> "%.1f dB".format(l) } ?: "unknown"))
@@ -275,7 +281,7 @@ abstract class SatelliteWakeWorkHandler(
                                         detectionCooldowns[it.detection.wakeWordId] = now
                                     } else {
                                         Timber.i("Wake word detected: ${it.detection.wakeWord} (mic level $levelText)")
-                                        wakeWordDetected(it.detection)
+                                        wakeWordDetected(if (verifyPlayback) it.detection.copy(verifyPlayback = true) else it.detection)
                                         detectionCooldowns[it.detection.wakeWordId] = now
                                     }
                                 }
