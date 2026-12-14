@@ -228,7 +228,18 @@ abstract class SatelliteWakeWorkHandler(
                             val verifyPlayback = margin == null && playback && config.wakeWordEngine == "livekit" &&
                                 PlaybackWake.eligible(it.detection.score, threshold) && !config.wakeLevelCalibration.isActive &&
                                 canVerifyPlayback() && PlaybackWake.foreground(microphone.level.wakeLevels(), microphone.outputLevel.wakeLevels())
-                            val detected = (it.detection.detected && it.detection.score >= threshold) || verifyPlayback
+                            val direct = it.detection.detected && it.detection.score >= threshold
+                            val companionScore = it.detection.companionScore
+                            val verifyPair = !direct && !verifyPlayback && companionScore != null &&
+                                margin == null && config.wakeWordEngine == "livekit" &&
+                                !config.wakeLevelCalibration.isActive && canVerifyPlayback() &&
+                                PlaybackWake.paired(microphone.level.wakeLevels(), microphone.outputLevel.wakeLevels(), playback)
+                            val detected = direct || verifyPlayback || verifyPair
+                            val accepted = when {
+                                verifyPair -> it.detection.copy(score = maxOf(it.detection.score, companionScore!!), verifyPair = true)
+                                verifyPlayback -> it.detection.copy(verifyPlayback = true)
+                                else -> it.detection
+                            }
                             if (margin != null && it.detection.score >= threshold - BARGE_IN_LOG_BELOW) {
                                 val now = System.currentTimeMillis()
                                 if (now - lastBoostLogMs >= BARGE_IN_LOG_INTERVAL_MS) {
@@ -238,7 +249,7 @@ abstract class SatelliteWakeWorkHandler(
                                         it.detection.score, threshold, margin, verdict))
                                 }
                             }
-                            val outcome = rearmGate.onScore(wakeWordId, it.detection.score, detected, threshold)
+                            val outcome = rearmGate.onScore(wakeWordId, accepted.score, detected, threshold)
                             if (outcome == DetectionRearmGate.Outcome.RESIDUAL && rearmGate.suppressed(wakeWordId) == 1) {
                                 Timber.i("Ignoring the rest of the ${it.detection.wakeWord} detection already acted on (score ${it.detection.score}); further frames are not logged")
                             }
@@ -252,7 +263,7 @@ abstract class SatelliteWakeWorkHandler(
                                 detectionCooldowns[wakeWordId] = System.currentTimeMillis()
                                 wakeWordDetected(it.detection)
                             } else
-                            if (margin == null && outcome != DetectionRearmGate.Outcome.RESIDUAL && !config.wakeLevelCalibration.isActive &&
+                            if (margin == null && outcome == DetectionRearmGate.Outcome.NOT_A_DETECTION && !config.wakeLevelCalibration.isActive &&
                                 nearMissGate.onScore(wakeWordId, it.detection.score, threshold, System.currentTimeMillis())
                             ) {
                                 val nearLevel = MicLevelMonitor.calibrated(
@@ -281,7 +292,8 @@ abstract class SatelliteWakeWorkHandler(
                                         detectionCooldowns[it.detection.wakeWordId] = now
                                     } else {
                                         Timber.i("Wake word detected: ${it.detection.wakeWord} (mic level $levelText)")
-                                        wakeWordDetected(if (verifyPlayback) it.detection.copy(verifyPlayback = true) else it.detection)
+                                        if (verifyPair) Timber.i("Jarvis companion agreed, requesting wake verification")
+                                        wakeWordDetected(accepted)
                                         detectionCooldowns[it.detection.wakeWordId] = now
                                     }
                                 }

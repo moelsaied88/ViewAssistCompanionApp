@@ -1,6 +1,9 @@
 package com.msp1974.vacompanion.wakeword.livekit
 
 import android.content.Context
+import com.msp1974.vacompanion.BuildConfig
+import com.msp1974.vacompanion.wakeword.WakeWordEngineModel
+import kotlinx.coroutines.coroutineScope
 import com.msp1974.vacompanion.audio.AudioDSP
 import com.msp1974.vacompanion.device.DeviceManager
 import com.msp1974.vacompanion.settings.APPConfig
@@ -77,42 +80,54 @@ class LiveKitWakeWordEngine(
         // Unsubscribe from the microphone when muted
         if (it) emptyFlow()
         else flow {
-            val wakeWords = activeWakeWords
-            // Audio heard before a mute says nothing about what comes after it.
-            reset()
-            try {
-                emit(AudioResult.EngineStatus("Started"))
-                audio.collect { frame ->
-                    val frameTimestamp = System.currentTimeMillis()
+            coroutineScope {
+                val wakeWords = activeWakeWords
+                // Audio heard before a mute says nothing about what comes after it.
+                reset()
+                val second = if (BuildConfig.TEST_BUILD && config.sendWakeWordAudio &&
+                    wakeWords.singleOrNull() == "hey_jarvis") {
+                    config.availableWakeWords?.get(WakeWordEngineModel.OPENWAKEWORD.toString())
+                        ?.firstOrNull { it.id == "hey_jarvis" && it.wakeWord.model == "hey_jarvis.onnx" }
+                        ?.let { JarvisCompanion(this, context.assets, it) }
+                } else null
+                try {
+                    emit(AudioResult.EngineStatus("Started"))
+                    audio.collect { frame ->
+                        val frameTimestamp = System.currentTimeMillis()
 
-                    if (config.diagnosticsEnabled) {
-                        emit(AudioResult.AudioLevel(audioDSP.audioLevel(audioDSP.normaliseAudioBuffer(frame))))
-                    }
-
-                    // Only for the wake word recording log, which needs a rolling history
-                    if (config.recordingWakewordEnabled) {
-                        emit(AudioResult.Audio(frame, timestamp = frameTimestamp))
-                    }
-
-                    for (detection in processAudio(frame, frameTimestamp)) {
-                        val lastScore = lastScores[detection.wakeWordId] ?: 0f
-                        if (detection.score > 0.1f || lastScore > 0.1f) {
-                            if (detection.wakeWordId in wakeWords) {
-                                emit(AudioResult.WakeDetected(detection))
-                            }
+                        if (config.diagnosticsEnabled) {
+                            emit(AudioResult.AudioLevel(audioDSP.audioLevel(audioDSP.normaliseAudioBuffer(frame))))
                         }
-                        lastScores[detection.wakeWordId] = detection.score
+
+                        // Only for the wake word recording log, which needs a rolling history
+                        if (config.recordingWakewordEnabled) {
+                            emit(AudioResult.Audio(frame, timestamp = frameTimestamp))
+                        }
+
+                        for (detection in processAudio(frame, frameTimestamp)) {
+                            val lastScore = lastScores[detection.wakeWordId] ?: 0f
+                            val paired = second?.submit(frame, detection.score, detection.detected)
+                            if (paired != null || detection.score > 0.1f || lastScore > 0.1f) {
+                                if (detection.wakeWordId in wakeWords) {
+                                    emit(AudioResult.WakeDetected(
+                                        if (paired == null) detection else detection.copy(companionScore = paired)
+                                    ))
+                                }
+                            }
+                            lastScores[detection.wakeWordId] = detection.score
+                        }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: RuntimeException) {
+                    // Rethrow after logging - SatelliteWakeWorkHandler catches this to trigger
+                    // recovery (see issue #65).
+                    Timber.e("Runtime exception thrown by wake word engine: $e")
+                    throw e
+                } finally {
+                    second?.close()
+                    emit(AudioResult.EngineStatus("Stopped"))
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: RuntimeException) {
-                // Rethrow after logging - SatelliteWakeWorkHandler catches this to trigger
-                // recovery (see issue #65).
-                Timber.e("Runtime exception thrown by wake word engine: $e")
-                throw e
-            } finally {
-                emit(AudioResult.EngineStatus("Stopped"))
             }
         }
     }

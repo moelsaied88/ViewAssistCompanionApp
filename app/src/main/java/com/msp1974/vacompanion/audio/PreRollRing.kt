@@ -61,6 +61,7 @@ class PreRollRing(
         get() = job?.isActive == true
 
     private fun add(frame: ShortArray) = synchronized(lock) {
+        if (muted.value) return@synchronized
         frames.addLast(frame)
         samples += frame.size
         while (samples - frames.first().size >= capacitySamples) {
@@ -80,10 +81,19 @@ class PreRollRing(
      * Sends what was kept into [channel], then every new frame until the returned function is
      * called. Returns how many samples were kept, so the reader knows how long the pre-roll is.
      */
-    fun tap(channel: SendChannel<ShortArray>): Pair<Int, () -> Unit> = synchronized(lock) {
-        frames.forEach { channel.trySend(it) }
+    fun tap(channel: SendChannel<ShortArray>, limit: Int = Int.MAX_VALUE): Pair<Int, () -> Unit> = synchronized(lock) {
+        val count = minOf(samples, limit.coerceAtLeast(0))
+        var skip = samples - count
+        for (frame in frames) {
+            if (skip >= frame.size) {
+                skip -= frame.size
+            } else {
+                channel.trySend(if (skip == 0) frame else frame.copyOfRange(skip, frame.size))
+                skip = 0
+            }
+        }
         taps.add(channel)
-        samples to { synchronized(lock) { taps.remove(channel) }; Unit }
+        count to { synchronized(lock) { taps.remove(channel) }; Unit }
     }
 
     companion object {

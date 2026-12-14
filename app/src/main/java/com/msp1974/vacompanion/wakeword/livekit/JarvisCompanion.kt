@@ -1,0 +1,101 @@
+package com.msp1974.vacompanion.wakeword.livekit
+
+import android.content.res.AssetManager
+import android.os.SystemClock
+import com.msp1974.vacompanion.wakeword.models.WakeWordWithId
+import com.msp1974.vacompanion.wakeword.openwakeword.ml.EmbeddingModel
+import com.msp1974.vacompanion.wakeword.openwakeword.ml.MelSpectrogram
+import com.msp1974.vacompanion.wakeword.openwakeword.ml.OnnxModelRunner
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import timber.log.Timber
+
+/** A second opinion for the bundled phrase only. One thread owns all secondary model
+ * resources. No second microphone or recorder, and no blocking of the primary stream.
+ * An overload drops this path. A new subscription (including unmute) starts fresh.
+ */
+internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, model: WakeWordWithId) {
+    private class Frame(val index: Long, val at: Long, val audio: ShortArray, val score: Float, val detected: Boolean)
+    private class Match(val index: Long, val at: Long, val score: Float)
+    private val incoming = Channel<Frame>(capacity = 2)
+    private val result = AtomicReference<Match?>(null)
+    private var index = 0L
+
+    private val worker = scope.launch(Dispatchers.Default) {
+        try {
+            MelSpectrogram(assets).use { mel ->
+                EmbeddingModel(assets).use { embedding ->
+                    OnnxModelRunner(model).use { classifier ->
+                        Timber.i("Jarvis companion ready")
+                        process(mel, embedding, classifier)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w("Jarvis companion unavailable (%s), continuing with LiveKit", e.javaClass.simpleName)
+        } catch (e: LinkageError) {
+            Timber.w("Jarvis companion unavailable, continuing with LiveKit")
+        } finally {
+            incoming.cancel()
+            result.set(null)
+        }
+    }
+
+    fun submit(audio: ShortArray, score: Float, detected: Boolean): Float? {
+        val tick = ++index
+        val now = SystemClock.elapsedRealtime()
+        val match = result.getAndSet(null)
+        if (audio.size != 1280 || !incoming.trySend(Frame(tick, now, audio, score, detected)).isSuccess) return null
+        return match?.takeIf { !detected && it.index == tick - 1 && now - it.at in 0L..160L }?.score
+    }
+
+    fun close() {
+        incoming.cancel()
+        worker.cancel()
+        result.set(null)
+    }
+
+    private suspend fun process(mel: MelSpectrogram, embedding: EmbeddingModel, classifier: OnnxModelRunner) {
+        val agreement = JarvisAgreement()
+        // Reuse the 30 ms overlap, 76 mel frames and 16 embeddings. No growing PCM list.
+        val pcm = FloatArray(1760)
+        val features = Array(1) { Array(76) { Array(32) { floatArrayOf(1f) } } }
+        val history = Array(1) { Array(16) { FloatArray(96) } }
+        var last = -1L
+        var lastTime = -1L
+        var overruns = 0
+        for (f in incoming) {
+            if (SystemClock.elapsedRealtime() - f.at > 150L) continue
+            if (last + 1 != f.index || f.at - lastTime > 180L) {
+                agreement.reset()
+                pcm.fill(0f)
+                for (row in features[0]) for (cell in row) cell[0] = 1f
+                history[0].forEach { it.fill(0f) }
+            }
+            last = f.index
+            lastTime = f.at
+            val begin = SystemClock.elapsedRealtime()
+            pcm.copyInto(pcm, 0, 1280, 1760)
+            for (i in f.audio.indices) pcm[480 + i] = f.audio[i].toFloat()
+            val bands = mel.computeMelSpectrogram(pcm)
+            check(bands.size == 8)
+            for (i in 0 until 68) for (j in 0 until 32) features[0][i][j][0] = features[0][i+8][j][0]
+            for (i in 0 until 8) for (j in 0 until 32) features[0][68+i][j][0] = bands[i][j]
+            history[0].copyInto(history[0], 0, 1, 16)
+            history[0][15] = embedding.generateEmbeddings(features).single()
+            val match = agreement.observe(f.score, classifier.predictWakeWord(history), f.detected)
+            if (match != null) result.set(Match(f.index, f.at, match))
+            overruns = if (SystemClock.elapsedRealtime() - begin > 35L) overruns + 1 else maxOf(0, overruns - 1)
+            if (overruns >= 5) {
+                Timber.w("Jarvis companion exceeded inference budget, continuing with LiveKit")
+                return
+            }
+        }
+    }
+}

@@ -14,5 +14,14 @@ object PlaybackWake {
         (raw.rise ?: MISSING_DB) >= 7f && (processed.rise ?: MISSING_DB) >= 8f &&
             (processed.speech ?: MISSING_DB) >= -36f
 
+    // Independent evidence for a missed primary wake. Both paths require a foreground
+    // rise, so a muted, gated or stationary loudspeaker cannot supply the missing score.
+    fun paired(raw: WakeLevels, processed: WakeLevels, playing: Boolean): Boolean =
+        (raw.speech ?: MISSING_DB) >= -48f &&
+            (raw.rise ?: MISSING_DB) >= 6f &&
+            (processed.speech ?: MISSING_DB) >= -36f &&
+            (processed.rise ?: MISSING_DB) >= 6f &&
+            (!playing || foreground(raw, processed))
+
     private const val MISSING_DB = -120f
 }

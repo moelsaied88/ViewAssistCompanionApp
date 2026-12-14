@@ -35,6 +35,8 @@ class MicrophoneInput (
 
     private val gate = MicGate()
 
+    init { suppressor.resetGain() }
+
     private val sampleRateInHz: Int = VACAAudioFormat.SAMPLE_RATE_HZ
     private val channelConfig: Int = VACAAudioFormat.CHANNELS
     private val audioFormat: Int = VACAAudioFormat.ENCODING
@@ -257,14 +259,20 @@ class MicrophoneInput (
                 // frames while the reference timeline moves on would cost it its alignment.
                 val processed = webRtc?.process(frame, captureEnd) ?: frame
                 // Too quiet to be speech: send silence. Judged on the raw level, before gain.
-                if (!gate.isOpen(frame, config.micMinLevel)) return ShortArray(frame.size)
+                if (!gate.isOpen(frame, config.micMinLevel)) {
+                    // Keep elapsed audio time in both histories. A closed gate must not
+                    // make an old conversation look like present background noise.
+                    return ShortArray(frame.size).also { silence ->
+                        outputLevel?.update(silence, sampleRateInHz)
+                    }
+                }
                 // WebRTC levels the signal to a fixed output level; the mic gain setting then
                 // raises or lowers that, unless the microphone is being turned right down.
                 val micGainDb = config.micGain.toFloat().coerceIn(-MIC_GAIN_LIMIT_DB, MIC_GAIN_LIMIT_DB)
                 val suppressed = suppressor.isSuppressed
                 return suppressor.applyTo(processed, micGainDb).also {
                     webRtc?.noteOutput(it)
-                    if (!suppressed) outputLevel?.update(it, sampleRateInHz)
+                    outputLevel?.update(if (suppressed) ShortArray(it.size) else it, sampleRateInHz)
                 }
             }
             return frame

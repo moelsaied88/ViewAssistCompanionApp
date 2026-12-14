@@ -76,6 +76,19 @@ class DetectionBuffer private constructor(capacityFrames: Int) {
     }
 
     companion object {
+        /**
+         * On the fast path cover the handoff delay plus one 80 ms inference frame.
+         * Only available when the user has enabled pre-roll. This is command audio,
+         * not the two-second wake segment that requests server verification.
+         */
+        fun command(ring: PreRollRing, delayMs: Long): DetectionBuffer {
+            val buffer = DetectionBuffer(DEFAULT_CAPACITY_FRAMES)
+            val tail = (80 + delayMs.coerceIn(0L, 160L)).toInt()
+            val (_, stop) = ring.tap(buffer.channel, tail * VACAAudioFormat.SAMPLE_RATE_HZ / 1000)
+            buffer.detach = stop
+            return buffer
+        }
+
         /** About 16 s of 80 ms frames: far longer than the decision takes. */
         const val DEFAULT_CAPACITY_FRAMES = 200
 

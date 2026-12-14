@@ -780,7 +780,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             // takes effect from here, so a change needs no restart.
             syncPreRoll()
             val spoken = detection.wakeWordId != "manual_wake"
-            if (detection.verifyPlayback && !preRoll.isRunning) return
+            val recovered = detection.verifyPlayback || detection.verifyPair
+            if (recovered && (!preRoll.isRunning || config.isMuted || !config.sendWakeWordAudio)) return
             val playing = config.sendspinPlaying || MusicPlayerService.sInstance?.playingNow == true
             val levels = microphone.level.wakeLevels()
             val processed = microphone.outputLevel.wakeLevels()
@@ -790,18 +791,21 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             val check = WakeCheckPolicy.needsCheck(
                 config.skipWakeCheckWhenSure, detection.score, config.wakeWordThreshold,
                 closeFaceLooking = config.lookToTalkActiveThreshold != null,
-                nearMiss = detection.verifyPlayback || kept != null,
+                nearMiss = recovered || kept != null,
                 riseDb = levels.rise,
             )
             if (spoken && kept == null && preRoll.isRunning && !check) {
                 Timber.i("Wake word sure (score=${detection.score}, threshold=${config.wakeWordThreshold}, face=${config.lookToTalkActiveThreshold != null}), skipping Home Assistant's check")
             }
-            buffer = (kept ?: if (spoken && check && preRoll.isRunning) DetectionBuffer(preRoll)
-                else DetectionBuffer(microphone.audio, scope)).also { detectionBuffer = it }
+            buffer = (kept ?: when {
+                !spoken || !preRoll.isRunning -> DetectionBuffer(microphone.audio, scope)
+                check -> DetectionBuffer(preRoll)
+                else -> DetectionBuffer.command(preRoll, System.currentTimeMillis() - detection.timestamp)
+            }).also { detectionBuffer = it }
             // The device's own music goes down now, so the command is heard over it; it comes
             // back up when the pipeline ends, or below if this device doesn't answer. Only for a
             // confirmed spoken wake word: never a manual wake, nor one the camera helped through.
-            val duck = WakeDuckPolicy.isConfirmedWake(detection.wakeWordId, detection.score, config.wakeWordThreshold)
+            val duck = !recovered && WakeDuckPolicy.isConfirmedWake(detection.wakeWordId, detection.score, config.wakeWordThreshold)
             if (duck) LocalWakeDuck.hold(config)
             else Timber.i("Wake (${detection.wakeWordId}, score=${detection.score}) not a confirmed wake word, music left as it is")
             // With "chime only when answering", the sound waits until this device has won, so a
@@ -815,7 +819,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 voteLevel,
                 contest = contest && detection.wakeWordId != "manual_wake",
                 // Only send a vote, never a face, distance or microphone history.
-                foreground = !detection.verifyPlayback && levels.foreground(config.lookToTalkActiveThreshold != null),
+                foreground = !recovered && levels.foreground(config.lookToTalkActiveThreshold != null),
                 duck = duck,
             ) ?: true
             micLevel?.let { sendWakeMicLevel(it, answered = won) }
@@ -825,7 +829,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             }
             // Keep the baseline from before the command, duck and spoken reply.
             followUpMinimum = if (spoken) processed.followUpMinimum() else SpeechOnsetDetector.MIN_LEVEL_DBFS
-            if (detection.verifyPlayback) LocalWakeDuck.hold(config)
+            if (recovered && playing) LocalWakeDuck.hold(config)
             if (!chimeNow) {
                 // Once the devices took a while to agree, the person is likely already speaking:
                 // the sound plays without turning the microphone down, so their words aren't lost.

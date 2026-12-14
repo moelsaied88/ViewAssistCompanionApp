@@ -19,7 +19,9 @@ abstract class WakeWordEngineProvider {
         val score: Float,
         var vadScore: Float = 1.0f,
         val timestamp: Long = System.currentTimeMillis(),
-        val verifyPlayback: Boolean = false
+        val verifyPlayback: Boolean = false,
+        val companionScore: Float? = null,
+        val verifyPair: Boolean = false
     )
 
     open fun start(): Flow<AudioResult>? {

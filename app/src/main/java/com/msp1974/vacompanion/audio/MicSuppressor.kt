@@ -14,6 +14,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class MicSuppressor(private val clock: () -> Long = System::currentTimeMillis) {
 
+    private val guard = PeakGuard()
+
+    fun resetGain() = guard.reset()
+
     // Wall-clock deadline until which the microphone stays turned down.
     @Volatile
     private var suppressUntilMs = 0L
@@ -31,7 +35,7 @@ class MicSuppressor(private val clock: () -> Long = System::currentTimeMillis) {
 
     /** [frame] at [micGainDb], or at [SUPPRESSED_GAIN_DB] instead while suppressed. */
     fun applyTo(frame: ShortArray, micGainDb: Float): ShortArray =
-        WebRtcMicProcessor.applyGainDb(frame, if (isSuppressed) SUPPRESSED_GAIN_DB else micGainDb)
+        guard.apply(frame, if (isSuppressed) SUPPRESSED_GAIN_DB else micGainDb)
 
     /**
      * Suppresses the microphone from now until the playback described by [playing] has finished.
