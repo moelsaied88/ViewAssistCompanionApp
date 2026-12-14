@@ -20,7 +20,7 @@ import timber.log.Timber
  */
 internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, model: WakeWordWithId) {
     private class Frame(val index: Long, val at: Long, val audio: ShortArray, val score: Float, val detected: Boolean)
-    class Match(val index: Long, val at: Long, val score: Float?, val overlap: Float?, val strong: Boolean)
+    class Match(val index: Long, val at: Long, val score: Float?, val overlap: Float?, val strong: Boolean, val adaptive: Float?)
     private val incoming = Channel<Frame>(capacity = 2)
     private val result = AtomicReference<Match?>(null)
     private var index = 0L
@@ -104,8 +104,9 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
             when (budget.observe(end, end - begin)) {
                 CompanionBudget.Step.CONTINUE -> {
                     val overlap = agreement.overlapScore
-                    if ((match != null || overlap != null) && end - f.at <= 150L) {
-                        result.set(Match(f.index, f.at, match, overlap, agreement.strongOverlap))
+                    val adaptive = agreement.adaptiveScore
+                    if ((match != null || overlap != null || adaptive != null) && end - f.at <= 150L) {
+                        result.set(Match(f.index, f.at, match, overlap, agreement.strongOverlap, adaptive))
                     }
                 }
                 CompanionBudget.Step.COOL_DOWN -> {

@@ -16,9 +16,15 @@ internal class JarvisAgreement {
     var strongOverlap: Boolean = false
         private set
 
+    // Two adjacent LiveKit frames and a sustained independent match.
+    // This only requests an acoustic check. Never substitute the other model's score.
+    var adaptiveScore: Float? = null
+        private set
+
     fun observe(primary: Float, other: Float, detected: Boolean): Float? {
         overlapScore = null
         strongOverlap = false
+        adaptiveScore = null
         if (primary !in 0f..1f || other !in 0f..1f) {
             reset()
             return null
@@ -39,12 +45,25 @@ internal class JarvisAgreement {
             overlapScore = recent
             strongOverlap = confidence >= 0.98f
         }
+        if (confidence >= 0.97f && recent >= 0.55f) {
+            // Iterate in time order. Array neighbours may straddle the oldest/newest seam.
+            var prior = false
+            for (i in previous.indices) {
+                val supported = previous[(frames + i) % previous.size] >= 0.50f
+                if (prior && supported) {
+                    adaptiveScore = recent
+                    break
+                }
+                prior = supported
+            }
+        }
         return recent.takeIf { confidence >= 0.99f && it >= 0.32f }
     }
 
     fun reset() {
         overlapScore = null
         strongOverlap = false
+        adaptiveScore = null
         previous.fill(0f)
         support.fill(0f)
         frames = 0

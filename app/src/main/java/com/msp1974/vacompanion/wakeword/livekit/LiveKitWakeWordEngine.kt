@@ -112,7 +112,7 @@ class LiveKitWakeWordEngine(
                                     emit(AudioResult.WakeDetected(
                                         if (paired == null) detection else detection.copy(
                                             companionScore = paired.score, overlapScore = paired.overlap,
-                                            strongOverlap = paired.strong,
+                                            strongOverlap = paired.strong, adaptiveScore = paired.adaptive,
                                         )
                                     ))
                                 }

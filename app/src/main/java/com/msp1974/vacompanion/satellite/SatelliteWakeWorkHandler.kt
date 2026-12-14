@@ -230,7 +230,8 @@ abstract class SatelliteWakeWorkHandler(
                                 canVerifyPlayback() && PlaybackWake.foreground(microphone.level.wakeLevels(), microphone.outputLevel.wakeLevels())
                             val direct = it.detection.detected && it.detection.score >= threshold
                             val pair = if (!direct && !verifyPlayback &&
-                                (it.detection.companionScore != null || it.detection.overlapScore != null) &&
+                                (it.detection.companionScore != null || it.detection.overlapScore != null ||
+                                    it.detection.adaptiveScore != null) &&
                                 margin == null && config.wakeWordEngine == "livekit" &&
                                 !config.wakeLevelCalibration.isActive && canVerifyPlayback()) {
                                 val raw = microphone.level.wakeLevels()
@@ -238,6 +239,7 @@ abstract class SatelliteWakeWorkHandler(
                                 PlaybackWake.recoverPair(it.detection, raw, clean, playback)
                                     ?: if (config.lookToTalkActiveThreshold == null) {
                                         PlaybackWake.recoverOverlap(it.detection, config.wakeWordThreshold, raw, clean)
+                                            ?: PlaybackWake.recoverAdaptive(it.detection, threshold, raw, clean, playback)
                                     } else null
                             } else null
                             val verifyPair = pair != null

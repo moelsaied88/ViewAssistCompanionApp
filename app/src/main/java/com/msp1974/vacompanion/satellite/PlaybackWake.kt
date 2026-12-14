@@ -67,6 +67,41 @@ object PlaybackWake {
         return event.copy(score = maxOf(primary, event.score), verifyPair = true, verifyOverlap = true)
     }
 
+    /**
+     * Last chance for a sustained two-model match. Local playback can mask
+     * the raw rise even when cancellation leaves nearby speech intact.
+     * Adapt only this verification request, never a saved threshold or room vote.
+     * Vacant rooms (0.95) and stricter manual settings keep their normal rules.
+     */
+    fun recoverAdaptive(
+        event: WakeWordDetection, threshold: Float, raw: WakeLevels, clean: WakeLevels, playing: Boolean,
+    ): WakeWordDetection? {
+        val primary = event.adaptiveScore ?: return null
+        if (event.wakeWordId != "hey_jarvis" || event.detected || threshold !in 0.70f..0.90f ||
+            event.score !in 0f..1f || event.score >= threshold || primary !in 0.55f..1f ||
+            primary >= threshold) return null
+
+        // Without a local playback reference require the strongest independent
+        // result and a measured noisy room. Ignore digital silence and bad levels.
+        if (!playing && event.companionScore != primary) return null
+        val minimumFloor = if (playing) -65f else -48f
+        if ((raw.ambient ?: return null) !in minimumFloor..0f ||
+            (clean.ambient ?: return null) !in minimumFloor..0f ||
+            (raw.speech ?: return null) !in -36f..0f ||
+            (clean.speech ?: return null) !in -32f..0f) return null
+        val before = raw.rise ?: return null
+        val after = clean.rise ?: return null
+        val required = when {
+            playing && before >= 3f && after >= 10f -> 0.55f
+            before >= 6f && after >= 6f -> 0.55f
+            before >= 5f && after >= 5f -> 0.65f
+            before >= 4f && after >= 4f && event.strongOverlap -> 0.72f
+            else -> return null
+        }
+        if (primary < required) return null
+        return event.copy(score = maxOf(primary, event.score), verifyPair = true, verifyOverlap = true)
+    }
+
     // Only the Portal hearing a strong foreground candidate may dip its
     // own music before the result. Group ducking remains winner-only.
     fun earlyDuck(event: WakeWordDetection, raw: WakeLevels, processed: WakeLevels): Boolean {
