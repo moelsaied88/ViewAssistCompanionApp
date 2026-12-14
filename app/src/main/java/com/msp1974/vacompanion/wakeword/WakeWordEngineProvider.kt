@@ -23,7 +23,8 @@ abstract class WakeWordEngineProvider {
         val companionScore: Float? = null,
         val verifyPair: Boolean = false,
         val overlapScore: Float? = null,
-        val verifyOverlap: Boolean = false
+        val verifyOverlap: Boolean = false,
+        val strongOverlap: Boolean = false
     )
 
     open fun start(): Flow<AudioResult>? {

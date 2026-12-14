@@ -45,7 +45,9 @@ object PlaybackWake {
     }
 
     /** Complement the strict pair only with a strong primary near miss. No
-     * shortcut in quiet, at high sensitivity thresholds, or on a single path.
+     * shortcut in quiet or on a single path. For stricter configurations
+     * require a sustained 0.98 secondary score alongside a 0.75 primary.
+     * The highest settings above 0.95 disable this additional path.
      * Keep the original wake audio and require the normal checked pipeline.
      */
     fun recoverOverlap(
@@ -53,7 +55,8 @@ object PlaybackWake {
     ): WakeWordDetection? {
         val primary = event.overlapScore ?: return null
         if (event.wakeWordId != "hey_jarvis" || event.detected || event.score !in 0f..1f ||
-            threshold !in 0f..0.85f || primary !in maxOf(0.60f, threshold - 0.20f)..1f ||
+            threshold !in 0f..0.95f || primary !in maxOf(0.60f, threshold - 0.20f)..1f ||
+            (threshold > 0.85f && (!event.strongOverlap || primary < 0.75f)) ||
             primary >= threshold || event.score >= threshold) return null
         fun supported(x: WakeLevels, minimum: Float): Boolean {
             val floor = x.ambient ?: return false

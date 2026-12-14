@@ -129,6 +129,40 @@ class RoomVoteSafetyTest {
         assertNull(gate.overlapScore)
     }
 
+    @Test fun strictOverlapRequiresCurrentAndSustainedAgreementAndClearsOnGaps() {
+        val gate = JarvisAgreement()
+        repeat(24) { gate.observe(0.82f, 0.94f, false) }
+        gate.observe(0.82f, 1f, false)
+        assertFalse(gate.strongOverlap)
+        repeat(2) { gate.observe(0.82f, 0.99f, false) }
+        assertTrue(gate.strongOverlap)
+        gate.observe(0.82f, 0.979f, false)
+        assertFalse(gate.strongOverlap)
+        gate.observe(0.82f, 1f, false)
+        assertTrue(gate.strongOverlap)
+        gate.reset()
+        assertFalse(gate.strongOverlap)
+        assertNull(gate.overlapScore)
+    }
+
+    @Test fun strictSettingsRequireStrongerIndependentSupportAndServerVerification() {
+        val event = WakeWordDetection("hey_jarvis", "Hey Jarvis", false, 0.40f, overlapScore = 0.75f)
+        val room = WakeLevels(-26f, -31f)
+        fun qualify(e: WakeWordDetection, t: Float = 0.95f) =
+            PlaybackWake.recoverOverlap(e, t, room, room)
+        val strong = event.copy(strongOverlap = true)
+        assertNull(qualify(event))
+        assertNull(qualify(strong.copy(overlapScore = 0.749f)))
+        assertNull(qualify(strong, 0.96f))
+        assertNull(qualify(strong.copy(overlapScore = 0.95f)))
+        assertNull(qualify(strong.copy(overlapScore = Float.NaN)))
+        assertNull(PlaybackWake.recoverOverlap(strong, 0.95f, room, WakeLevels(-30f, -32f)))
+        val candidate = qualify(strong)!!
+        assertTrue(candidate.verifyPair && candidate.verifyOverlap)
+        assertFalse(candidate.detected)
+        assertEquals(0.75f, candidate.score, 0.001f)
+    }
+
     @Test fun candidateNeedsBothLiftsAndAnOrdinaryThreshold() {
         val event=WakeWordDetection("hey_jarvis","Hey Jarvis",false,0.37f,overlapScore=0.66f)
         val room=WakeLevels(-26f,-31f)
