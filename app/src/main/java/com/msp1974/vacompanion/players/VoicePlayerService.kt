@@ -124,7 +124,24 @@ class VoicePlayerService : Service(), EventListener {
             .apply { setPreferredDevice(AudioOutputRouter.resolvePreferredDevice(this@VoicePlayerService, config)) }
     }
 
-    fun start(rate: Int, width: Int, channels: Int) {
+    // The first playback-head notification measures track progress, not room
+    // acoustics. A failed or late marker must never delay or disrupt playback.
+    private fun watchFirstFrame(track: AudioTrack, turnId: Long) {
+        val start = SystemClock.elapsedRealtime()
+        runCatching {
+            track.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
+                override fun onPeriodicNotification(source: AudioTrack) = Unit
+                override fun onMarkerReached(source: AudioTrack) {
+                    if (source === mediaPlayer) {
+                        Timber.i("Voice first frame id=%d trackMs=%d", turnId, SystemClock.elapsedRealtime() - start)
+                    }
+                }
+            }, android.os.Handler(android.os.Looper.getMainLooper()))
+            track.setNotificationMarkerPosition(1)
+        }.onFailure { Timber.d("Voice playback marker unavailable") }
+    }
+
+    fun start(rate: Int, width: Int, channels: Int, turnId: Long? = null) {
         Timber.d("Playing voice audio")
         // Each AudioTrack holds buffer memory from a small per-process pool in AudioFlinger, so
         // a track replaced without release() leaks that memory until GC finalises it - enough
@@ -138,6 +155,7 @@ class VoicePlayerService : Service(), EventListener {
         volume = 1f
         framesWritten = 0L
         mediaPlayer?.let { applyReplyVolume(it) }
+        if (turnId != null) mediaPlayer?.let { watchFirstFrame(it, turnId) }
 
         try {
             mediaPlayer?.play()

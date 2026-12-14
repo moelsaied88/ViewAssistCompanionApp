@@ -652,7 +652,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             Timber.w("Near miss report failed: ${e.message}")
             false
         }
-        if (!won || isResponding() || arbitratingWakeWord || audioPipeline != null) {
+        if (!won || config.isMuted || isResponding() || arbitratingWakeWord || audioPipeline != null) {
             buffer.cancel()
             return
         }
@@ -754,6 +754,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         arbitratingWakeWord = true
 
         var buffer: DetectionBuffer? = null
+        var preview = false
+        val voteStarted = SystemClock.elapsedRealtime()
         try {
             // Measured before the sound plays, so the device's own chime can't count towards it.
             val level = MicLevelMonitor.calibrated(
@@ -781,11 +783,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             syncPreRoll()
             val spoken = detection.wakeWordId != "manual_wake"
             val recovered = detection.verifyPlayback || detection.verifyPair
-            if (recovered && (!preRoll.isRunning || config.isMuted || !config.sendWakeWordAudio)) return
+            if (spoken && config.isMuted) return
+            if (recovered && (!preRoll.isRunning || !config.sendWakeWordAudio)) return
             val playing = config.sendspinPlaying || MusicPlayerService.sInstance?.playingNow == true
             val levels = microphone.level.wakeLevels()
             val processed = microphone.outputLevel.wakeLevels()
-            val voteLevel = MicLevelMonitor.calibrated(levels.voteDbfs(playing), config.wakeLevelOffsetDb)
+            val voteLevel = MicLevelMonitor.calibrated(WakePreview.vote(levels, processed, playing), config.wakeLevelOffsetDb)
             // A detection this device is sure of skips Home Assistant's check: no wake word audio
             // goes with it, so the request is ready sooner. Borderline ones are still checked.
             val check = WakeCheckPolicy.needsCheck(
@@ -806,6 +809,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             // back up when the pipeline ends, or below if this device doesn't answer. Only for a
             // confirmed spoken wake word: never a manual wake, nor one the camera helped through.
             val duck = !recovered && WakeDuckPolicy.isConfirmedWake(detection.wakeWordId, detection.score, config.wakeWordThreshold)
+            preview = WakePreview.show(spoken, config.isMuted, duck && !check && kept == null, playing, levels, processed)
+            if (preview) listeningIndicator.update(WakePreview.OWNER, true)
             if (duck) LocalWakeDuck.hold(config)
             else Timber.i("Wake (${detection.wakeWordId}, score=${detection.score}) not a confirmed wake word, music left as it is")
             // With "chime only when answering", the sound waits until this device has won, so a
@@ -822,9 +827,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 foreground = !recovered && levels.foreground(config.lookToTalkActiveThreshold != null),
                 duck = duck,
             ) ?: true
-            micLevel?.let { sendWakeMicLevel(it, answered = won) }
-            if (!won) {
-                Timber.i("Another device is nearer to the speaker, not starting audio pipeline")
+            val accepted = WakePreview.mayStream(won, spoken, config.isMuted, clientId.isNotEmpty())
+            Timber.i("Wake vote id=%d elapsedMs=%d preview=%s accepted=%s", detection.timestamp,
+                SystemClock.elapsedRealtime() - voteStarted, preview, accepted)
+            micLevel?.let { sendWakeMicLevel(it, answered = accepted) }
+            if (!accepted) {
+                if (!won) Timber.i("Another device is nearer to the speaker, not starting audio pipeline")
                 return
             }
             // Keep the baseline from before the command, duck and spoken reply.
@@ -861,9 +869,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             val separateWakeUp = VacaUdpBroadcast.instance
                 ?.anotherDeviceAnsweredWithin(HA_WAKE_WORD_COOLDOWN_MS) == true
             if (separateWakeUp) Timber.i("Another device answered moments ago, starting as a separate request")
+            // The chime and teardown may suspend after the vote.
+            if (!WakePreview.mayStream(won, spoken, config.isMuted, clientId.isNotEmpty())) return
             startAudioPipeline(PipelineStartMode.WAKE_WORD_DETECTED, detection.timestamp, buffer, separateWakeUp = separateWakeUp)
             buffer = null // the pipeline owns it now
         } finally {
+            if (preview) listeningIndicator.update(WakePreview.OWNER, false)
             arbitratingWakeWord = false
             buffer?.let {
                 it.cancel()

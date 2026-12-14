@@ -79,8 +79,8 @@ class SatelliteMediaManager(val context: Context, val config: APPConfig) {
             }
         }
 
-        fun play(rate: Int, width: Int, channels: Int) {
-            VoicePlayerService.sInstance?.start(rate, width, channels)
+        fun play(rate: Int, width: Int, channels: Int, turnId: Long? = null) {
+            VoicePlayerService.sInstance?.start(rate, width, channels, turnId)
         }
 
         fun requestAudioFocus() {

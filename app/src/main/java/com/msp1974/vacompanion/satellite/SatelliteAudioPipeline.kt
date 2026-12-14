@@ -468,7 +468,7 @@ abstract class SatelliteAudioPipeline(
                 }
             }
             withTimeout(1.seconds) {
-                mediaManager.voicePlayer.play(rate,width,channels)
+                mediaManager.voicePlayer.play(rate, width, channels, pipelineId)
                 while (!mediaManager.voicePlayer.isReady()) {
                     delay(10.milliseconds)
                 }
