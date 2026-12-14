@@ -13,7 +13,11 @@ import timber.log.Timber
  * that follows the wake word is heard over what is left.
  *
  * The players duck on [EVENT] true and come back up on false, unless the assistant's voice still
- * holds audio focus. While [held], they also stay ducked when the voice gives focus up.
+ * holds audio focus. While [held], they also stay ducked when the voice gives focus up. Music is
+ * only ever ducked here, never paused, and it comes back up on its own after [FAILSAFE_MS].
+ *
+ * Only a confirmed spoken wake word ([WakeDuckPolicy.isConfirmedWake]) starts a hold; the turns of the
+ * conversation that follows only [refresh] it.
  */
 object LocalWakeDuck {
     const val EVENT = "localWakeDuck"
@@ -40,6 +44,12 @@ object LocalWakeDuck {
         held = true
         Timber.d("Ducking own playback for the wake word")
         config.eventBroadcaster.notifyEvent(Event(EVENT, false, true))
+    }
+
+    /** Restarts the failsafe of a hold that is already on; does nothing (no duck) otherwise. */
+    @Synchronized
+    fun refresh(config: APPConfig) {
+        if (held) hold(config)
     }
 
     @Synchronized

@@ -463,14 +463,15 @@ class APPConfig @Inject constructor(val context: Context) {
         set(value) = this.sharedPrefs.edit { putBoolean("wifi_root_failed", value) }
 
 
-    // Wave a hand close to the camera to stop the assistant's reply or this device's music. On by
-    // default; works only while motion or face detection has the camera running. Stored on the
-    // device, so it survives a restart.
+    // Wave a hand close to the camera to stop the assistant's reply. It never pauses or stops
+    // music. Off by default: on the Portals, camera motion set it off falsely and paused music.
+    // Works only while motion or face detection has the camera running. Stored on the device under
+    // a new key, so a device that had it on (the old default) starts with it off.
     var waveToStop: Boolean
-        get() = this.sharedPrefs.getBoolean("wave_to_stop", true)
+        get() = this.sharedPrefs.getBoolean(WAVE_TO_STOP_KEY, false)
         set(value) {
             val old = waveToStop
-            this.sharedPrefs.edit { putBoolean("wave_to_stop", value) }
+            this.sharedPrefs.edit { putBoolean(WAVE_TO_STOP_KEY, value) }
             if (old != value) eventBroadcaster.notifyEvent(Event("waveToStop", old, value))
         }
 
@@ -1003,6 +1004,8 @@ class APPConfig @Inject constructor(val context: Context) {
     }
 
     companion object {
+        // "wave_to_stop" held the old setting, on by default; the new key starts every device off.
+        const val WAVE_TO_STOP_KEY = "wave_to_stop_v2"
         const val NAME = "VACA"
         const val SERVER_PORT = 10800
         const val DEFAULT_HA_HTTP_PORT = 8123

@@ -356,7 +356,8 @@ class VacaUdpBroadcast(
      * The winner tells its duck group (area or custom zone) to duck, and later unducks via
      * `audioPipelineCompleted`. Losers never start a pipeline, so they send nothing.
      *
-     * Skipped ([contest] false, or no wake word) the device just ducks and wins. The same happens
+     * With [duck] false the winner doesn't duck its group (a wake that isn't a confirmed spoken wake
+     * word). Skipped ([contest] false, or no wake word) the device just ducks and wins. The same happens
      * if no other device listens for this wake word, if no master is known yet, or it doesn't
      * answer, so a dead master never silences a device.
      */
@@ -365,13 +366,15 @@ class VacaUdpBroadcast(
         levelDb: Float? = null,
         contest: Boolean = true,
         responding: Boolean = false,
+        // False: the winner doesn't tell its duck group to duck (only a confirmed spoken wake word does).
+        duck: Boolean = true,
     ): Boolean {
         val wakeWordKey = key(config.wakeWord)
         if (!contest || !config.wakeWordArbitrationEnabled || wakeWordKey.isEmpty() || masterId == null) {
             if (contest && config.wakeWordArbitrationEnabled && wakeWordKey.isNotEmpty()) {
                 publishVote(WakeVote.solo(config.uuid, WakeVote.RULE_NO_MASTER, config.wakeWord, score, levelDb, responding))
             }
-            sendDuck()
+            if (duck) sendDuck()
             return true
         }
 
@@ -380,7 +383,7 @@ class VacaUdpBroadcast(
         if (presence.competitors(config.wakeWord, config.uuid).isEmpty()) {
             Timber.d("VacaUdpBroadcast: no other device listens for ${config.wakeWord}, answering without arbitration")
             publishVote(WakeVote.solo(config.uuid, WakeVote.RULE_UNCONTESTED, config.wakeWord, score, levelDb, responding))
-            sendDuck()
+            if (duck) sendDuck()
             return true
         }
 
@@ -396,12 +399,12 @@ class VacaUdpBroadcast(
             Timber.w("VacaUdpBroadcast: no decision from master $masterId, starting anyway")
             if (!isMaster) lastMasterSeen = 0L // forces a new election
             publishVote(WakeVote.solo(config.uuid, WakeVote.RULE_NO_DECISION, config.wakeWord, score, levelDb, responding))
-            sendDuck()
+            if (duck) sendDuck()
             return true
         }
         val won = winner == id
         Timber.i("VacaUdpBroadcast: wake word arbitration ${if (won) "won" else "lost"} (score=$score, level=$levelDb)")
-        if (won) sendDuck()
+        if (won && duck) sendDuck()
         return won
     }
 

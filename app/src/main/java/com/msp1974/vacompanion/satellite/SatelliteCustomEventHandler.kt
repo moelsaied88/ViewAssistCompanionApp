@@ -2,6 +2,8 @@ package com.msp1974.vacompanion.satellite
 
 import android.content.Context
 import android.media.AudioManager
+import com.msp1974.vacompanion.audio.LocalWakeDuck
+import com.msp1974.vacompanion.broadcasts.VacaBroadcastMessage
 import com.msp1974.vacompanion.broadcasts.VacaUdpBroadcast
 import com.msp1974.vacompanion.broadcasts.WakeVote
 import com.msp1974.vacompanion.device.DeviceManager
@@ -90,53 +92,70 @@ class SatelliteCustomEventHandler(
 
     /**
      * A hand wave in front of the camera ("wave to stop"). Stops the assistant's reply if there is
-     * one, otherwise pauses this device's music, and tells Home Assistant which it did. One wave
-     * stops one thing: the reply comes first, as the music is ducked under it anyway.
+     * one. It never pauses or stops music: on the Portals, camera motion was taken for a wave and
+     * paused the music, with no wake word heard.
      *
-     * With nothing to stop, the wave goes to Home Assistant as the idle wave gesture instead (see
-     * [IDLE_WAVE_GESTURE]), for automations such as moving on to a recipe's next step.
+     * With no reply to stop, the wave goes to Home Assistant as the idle wave gesture instead (see
+     * [IDLE_WAVE_GESTURE]), for automations such as moving on to a recipe's next step. Either way,
+     * every wave is reported to Home Assistant ("wave", fired there as vaca_wave), with what it did
+     * and what was playing, so a false one can be told apart.
      */
     private suspend fun handleWave(wave: WaveDetection) {
         val detected = "Wave: detected (reversals=${wave.reversals}, area=${(wave.area * 100).roundToInt()}%)"
         val voicePlayer = satellite.mediaManager.voicePlayer
         val responding = satellite.isResponding()
-        val action = if (responding || voicePlayer.isPlaying()) {
-            Timber.i("$detected, stopping reply")
-            // The same stop as a stop word or a wake word heard mid-reply: HA is told the audio
-            // has stopped, and the pipeline's end stops the voice player and unducks the music.
-            satellite.stopAudioPipeline()
-            if (!responding) voicePlayer.stop()
-            "stopped_reply"
-        } else if (withContext(Dispatchers.Main) { MusicPlayerService.sInstance?.isPlaying() == true }) {
-            Timber.i("$detected, stopping music")
-            // Paused rather than stopped, so Home Assistant can carry on with it.
-            withContext(Dispatchers.Main) { MusicPlayerService.sInstance?.pause() }
-            "stopped_music"
-        } else if (config.sendspinPlaying) {
-            Timber.i("$detected, stopping music (Sendspin)")
-            config.eventBroadcaster.notifyEvent(Event("sendspinCommand", "", "pause"))
-            "stopped_music"
-        } else {
-            sendIdleWave(detected)
-            return
+        val speaking = voicePlayer.isPlaying()
+        val musicPlaying = withContext(Dispatchers.Main) { MusicPlayerService.sInstance?.isPlaying() == true }
+        val action = when {
+            !config.waveToStop -> {
+                // Only reachable if the camera's analysis was already running when it was turned off.
+                Timber.i("$detected, wave to stop is off, ignored")
+                "ignored_off"
+            }
+            responding || speaking -> {
+                Timber.i("$detected, stopping reply")
+                // The same stop as a stop word or a wake word heard mid-reply: HA is told the audio
+                // has stopped, and the pipeline's end stops the voice player and unducks the music.
+                satellite.stopAudioPipeline()
+                if (!responding) voicePlayer.stop()
+                "stopped_reply"
+            }
+            else -> {
+                if (musicPlaying || config.sendspinPlaying) {
+                    Timber.i("$detected, music playing, left alone")
+                }
+                if (sendIdleWave(detected)) "idle_gesture" else "idle_gesture_repeat"
+            }
         }
-        satellite.sendCustomEvent("wave", buildJsonObject { put("action", action) })
+        satellite.sendCustomEvent("wave", buildJsonObject {
+            put("time", DateTimeFormatter.ISO_INSTANT.format(Instant.now()))
+            put("action", action)
+            put("reversals", wave.reversals)
+            put("area_pct", (wave.area * 1000).roundToInt() / 10.0)
+            put("sensitivity", config.waveSensitivity)
+            put("responding", responding)
+            put("speaking", speaking)
+            put("music_playing", musicPlaying)
+            put("sendspin_playing", config.sendspinPlaying)
+        })
     }
 
     /**
-     * Sends a wave made while nothing plays to Home Assistant as a gesture, the same way a touch
-     * swipe is sent. The wave detector already waits [WaveDetector.COOLDOWN_MS] after a wave; this
-     * waits as long again, so a wave reported twice still sends one event.
+     * Sends a wave made while there is no reply to stop to Home Assistant as a gesture, the same
+     * way a touch swipe is sent. The wave detector already waits [WaveDetector.COOLDOWN_MS] after
+     * a wave; this waits as long again, so a wave reported twice still sends one event. False if
+     * it was such a repeat and not sent.
      */
-    private fun sendIdleWave(detected: String) {
+    private fun sendIdleWave(detected: String): Boolean {
         val now = System.currentTimeMillis()
         if (lastIdleWaveMs != Long.MIN_VALUE && now - lastIdleWaveMs < WaveDetector.COOLDOWN_MS) {
-            Timber.d("$detected, nothing playing, idle wave already sent")
-            return
+            Timber.d("$detected, no reply to stop, idle wave already sent")
+            return false
         }
         lastIdleWaveMs = now
-        Timber.i("$detected, nothing playing, sent idle wave")
+        Timber.i("$detected, no reply to stop, sent idle wave")
         sendGesture(IDLE_WAVE_GESTURE, IDLE_WAVE_TOUCH_POINTS, 0f, 0f)
+        return true
     }
 
     /** A gesture for Home Assistant's gesture event entity: its name and how many fingers made it. */
@@ -298,6 +317,23 @@ class SatelliteCustomEventHandler(
             "wave" -> {
                 val wave = event.newValue as? WaveDetection
                 if (wave != null) scope.launch { handleWave(wave) }
+            }
+            // This device's own wake word turned its music down, or back up (LocalWakeDuck).
+            LocalWakeDuck.EVENT -> {
+                satellite.sendMediaAction(if (event.newValue == true) "duck" else "unduck", "wake_word")
+            }
+            // Another device in this one's duck group heard its wake word, or finished: reported
+            // only while something plays here, as only then does it change anything.
+            "remoteWakeWordDetected", "remotePipelineCompleted" -> {
+                val message = event.newValue as? VacaBroadcastMessage
+                val playing = MusicPlayerService.sInstance?.playingNow == true || config.sendspinPlaying
+                if (playing && message?.isRelevantTo(config.duckGroupKey) == true) {
+                    satellite.sendMediaAction(
+                        if (event.eventName == "remoteWakeWordDetected") "duck" else "unduck",
+                        "other_device",
+                    )
+                }
+                consumed = false
             }
             // A wake word vote this device saw: who answered and why, for the "Last wake vote" sensor.
             VacaUdpBroadcast.EVENT_WAKE_VOTE -> {

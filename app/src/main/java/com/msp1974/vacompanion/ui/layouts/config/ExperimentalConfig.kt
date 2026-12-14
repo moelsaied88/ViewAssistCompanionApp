@@ -94,7 +94,7 @@ fun experimentalConfig(vm: VAViewModel): ConfigSection {
                 get = { c.duckZone }, set = { c.duckZone = it })
                 .enabledWhen { c.duckScope == APPConfig.DUCK_SCOPE_ZONE },
             ConfigItem.Toggle(CAMERA, "Wave to stop",
-                "Wave your hand side to side close to the camera to stop the assistant's reply, or the music this device is playing. Home Assistant gets a 'wave' event. Works only while camera motion detection is set to motion or face; with it off, this does nothing. The camera's frames stay on this device",
+                "Wave your hand side to side close to the camera to stop the assistant's reply. It never pauses or stops music. Off by default. Every wave goes to Home Assistant as a vaca_wave event. Works only while camera motion detection is set to motion or face; with it off, this does nothing. The camera's frames stay on this device",
                 Icons.Default.WavingHand, key = "wave_to_stop",
                 get = { c.waveToStop }, set = { c.waveToStop = it }),
             ConfigItem.Options(CAMERA, "Wave sensitivity",

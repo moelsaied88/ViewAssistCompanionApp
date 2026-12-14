@@ -15,6 +15,7 @@ import com.msp1974.vacompanion.audio.AudioDSP
 import com.msp1974.vacompanion.audio.AudioOutputRouter
 import com.msp1974.vacompanion.audio.DetectionBuffer
 import com.msp1974.vacompanion.audio.LocalWakeDuck
+import com.msp1974.vacompanion.audio.WakeDuckPolicy
 import com.msp1974.vacompanion.audio.MicLevelMonitor
 import com.msp1974.vacompanion.audio.WakeMicLevel
 import com.msp1974.vacompanion.audio.MicrophoneAudioStream
@@ -23,6 +24,7 @@ import com.msp1974.vacompanion.broadcasts.BroadcastSender
 import com.msp1974.vacompanion.broadcasts.VacaUdpBroadcast
 import com.msp1974.vacompanion.data.AvailableAlarms
 import com.msp1974.vacompanion.data.AvailableWakeSounds
+import com.msp1974.vacompanion.players.MusicPlayerService
 import com.msp1974.vacompanion.device.camera.CameraAvailability
 import com.msp1974.vacompanion.device.camera.MotionDetector
 import com.msp1974.vacompanion.device.DeviceManager
@@ -70,6 +72,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -685,8 +688,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         val buffer = if (preRoll.isRunning) DetectionBuffer(preRoll) else DetectionBuffer(microphone.audio, scope)
 
         // Cut the speech now, rather than when the pipeline's teardown stops the player service.
-        // The music stays down for the new request.
-        LocalWakeDuck.hold(config)
+        // The music stays down for the new request (a confirmed wake word only ducks it anew).
+        if (WakeDuckPolicy.isConfirmedWake(detection.wakeWordId, detection.score, config.wakeWordThreshold)) {
+            LocalWakeDuck.hold(config)
+        } else {
+            LocalWakeDuck.refresh(config)
+        }
         bargingIn = true
         mediaManager.voicePlayer.forceStop()
         cancelDetectionBuffer()
@@ -780,8 +787,11 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             buffer = (kept ?: if (spoken && check && preRoll.isRunning) DetectionBuffer(preRoll)
                 else DetectionBuffer(microphone.audio, scope)).also { detectionBuffer = it }
             // The device's own music goes down now, so the command is heard over it; it comes
-            // back up when the pipeline ends, or below if this device doesn't answer.
-            LocalWakeDuck.hold(config)
+            // back up when the pipeline ends, or below if this device doesn't answer. Only for a
+            // confirmed spoken wake word: never a manual wake, nor one the camera helped through.
+            val duck = WakeDuckPolicy.isConfirmedWake(detection.wakeWordId, detection.score, config.wakeWordThreshold)
+            if (duck) LocalWakeDuck.hold(config)
+            else Timber.i("Wake (${detection.wakeWordId}, score=${detection.score}) not a confirmed wake word, music left as it is")
             // With "chime only when answering", the sound waits until this device has won, so a
             // device that doesn't answer stays silent.
             val chimeNow = !config.chimeOnlyWhenAnswering
@@ -792,6 +802,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 detection.score,
                 level,
                 contest = contest && detection.wakeWordId != "manual_wake",
+                duck = duck,
             ) ?: true
             micLevel?.let { sendWakeMicLevel(it, answered = won) }
             if (!won) {
@@ -1018,7 +1029,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                                 if (superseded || audioPipeline == null) return@launch
                             }
                             // Still held from the first turn; this restarts its failsafe.
-                            LocalWakeDuck.hold(config)
+                            LocalWakeDuck.refresh(config)
                             startAudioPipeline(PipelineStartMode.CONTINUE_CONVERSATION)
                         }
                         return
@@ -1063,7 +1074,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 }
                 if (audioPipeline != null || clientId.isEmpty() || config.isMuted) return@launch
                 // Still held from the request; this restarts its failsafe.
-                LocalWakeDuck.hold(config)
+                LocalWakeDuck.refresh(config)
                 window = FollowUpWindow(microphone.audio, scope)
                 listeningIndicator.update(windowId, true)
                 Timber.i("FollowUp: listening ${seconds}s without the wake word (follow-up ${followUpsInChain + 1} of ${FollowUpPolicy.MAX_FOLLOW_UPS}, after reply [${replied.pipelineId}])")
@@ -1116,6 +1127,51 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         }
     }
 
+    /**
+     * Home Assistant's interrupt button. Stops whatever of the assistant is in the way: its reply
+     * (also while the reply is still on its way from Home Assistant, which the stop word doesn't
+     * cover), its spoken audio, the follow-up window and an alarm. A request still being listened
+     * to or worked on is left alone, so a half-heard command is never sent.
+     *
+     * It never pauses music. Music this device's own wake word ducked comes back up as the request
+     * ends; if nothing is left running, the duck is released here too, so it can't stay down.
+     * What it did goes to Home Assistant as a media action (vaca_media_action there).
+     */
+    private suspend fun handleInterrupt() {
+        val pipeline = audioPipeline
+        val stage = pipeline?.pipelineStage
+        val stopped = mutableListOf<String>()
+        if (pipeline != null && stage != null && stage.ordinal >= PipelineStage.AWAITING_TTS.ordinal &&
+            stage != PipelineStage.ENDED) {
+            stopAudioPipeline()
+            stopped += "reply"
+        }
+        if (mediaManager.voicePlayer.isPlaying()) {
+            mediaManager.voicePlayer.forceStop()
+            stopped += "voice"
+        }
+        if (followUpWindowJob?.job?.isActive == true && audioPipeline == null) {
+            closeFollowUpWindow()
+            stopped += "follow_up"
+        }
+        if (mediaManager.alarmPlayer.isSounding()) {
+            handleAlarmAction(false)
+            stopped += "alarm"
+        }
+        // Nothing of the assistant left: the music must not stay ducked.
+        val released = audioPipeline == null && !arbitratingWakeWord && LocalWakeDuck.held
+        if (released) {
+            config.eventBroadcaster.notifyEvent(Event(VacaUdpBroadcast.EVENT_PIPELINE_COMPLETED, "", ""))
+            LocalWakeDuck.release(config)
+        }
+        Timber.i("Interrupt: stopped ${stopped.ifEmpty { listOf("nothing") }} (stage ${stage ?: "none"})${if (released) ", music duck released" else ""}")
+        sendMediaAction("interrupt", "interrupt_button") {
+            put("stopped", stopped.joinToString(",").ifEmpty { "nothing" })
+            put("stage", stage?.name?.lowercase() ?: "none")
+            put("duck_released", released)
+        }
+    }
+
     fun stopAudioPipeline() {
         closeFollowUpWindow()
         audioPipeline?.stop()
@@ -1147,8 +1203,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     BroadcastSender.sendBroadcast(context, BroadcastSender.TOAST_MESSAGE, msg)
                 }
                 "interrupt" -> {
-                    Timber.d("Interrupt received - treating as stop word")
-                    handleStopWord()
+                    Timber.d("Interrupt received")
+                    handleInterrupt()
                     BroadcastSender.sendBroadcast(context, BroadcastSender.STOP_WORD_DETECTED)
                 }
                 "refresh" -> config.eventBroadcaster.notifyEvent(Event("refresh", "", ""))
@@ -1202,6 +1258,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     }
 
     private suspend fun handleMediaPlayerAction(action: String, payloadStr: String) {
+        if (action != "set-volume") sendMediaAction(action, "home_assistant")
         withContext(Dispatchers.Main) {
             when (action) {
                 "play-media" -> if (payloadStr.isNotEmpty()) {
@@ -1333,6 +1390,26 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             })
         } catch (e: Exception) {
             Timber.w("Wake mic level report failed: ${e.message}")
+        }
+    }
+
+    /**
+     * Tells Home Assistant something happened to this device's music ([action]: duck, unduck,
+     * pause, play, stop, interrupt...) and what caused it ([source]), for debugging what pauses or
+     * lowers it. Fired there on the event bus as vaca_media_action.
+     */
+    fun sendMediaAction(action: String, source: String, extra: JsonObjectBuilder.() -> Unit = {}) {
+        try {
+            sendCustomEvent(MEDIA_ACTION_EVENT, buildJsonObject {
+                put("time", isoNow())
+                put("action", action)
+                put("source", source)
+                put("music_playing", MusicPlayerService.sInstance?.playingNow == true)
+                put("sendspin_playing", config.sendspinPlaying)
+                extra()
+            })
+        } catch (e: Exception) {
+            Timber.w("Media action report failed: ${e.message}")
         }
     }
 
@@ -1516,6 +1593,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
         // Custom event with how loud each wake word reached this device (see sendWakeMicLevel).
         const val WAKE_MIC_LEVEL_EVENT = "wake_mic_level"
+
+        // Custom event for each thing done to this device's music, and why (see sendMediaAction).
+        const val MEDIA_ACTION_EVENT = "media_action"
 
         private const val AUDIO_DEVICE_DEBOUNCE_MS = 1000L
 
