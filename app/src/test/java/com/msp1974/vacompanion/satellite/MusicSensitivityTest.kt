@@ -44,6 +44,35 @@ class MusicSensitivityTest {
         }
     }
 
+    @Test fun quietMusicCandidateStillRequiresVerification() {
+        val raw = WakeLevels(-34f, -74f)
+        val clean = WakeLevels(-21f, -77f)
+        val match = event.copy(adaptiveScore = .70f, strongOverlap = true)
+        val candidate = recover(match, raw = raw, clean = clean)!!
+        assertEquals(.70f, candidate.score, .0001f)
+        assertFalse(candidate.detected)
+        assertTrue(candidate.verifyPair && candidate.verifyOverlap)
+        assertTrue(WakeCheckPolicy.needsCheck(true, candidate.score, .9f, true, candidate.verifyPair))
+        assertFalse(PlaybackWake.earlyDuck(candidate, raw, clean))
+        assertNull(recover(match, .95f, raw, clean))
+        assertNull(recover(match, .65f, raw, clean))
+        assertNull(recover(match, .90f, raw, clean, playing = false))
+    }
+
+    @Test fun lowFloorCannotRescueWeakOrOneSidedEvidence() {
+        val raw = WakeLevels(-34f, -74f)
+        val clean = WakeLevels(-21f, -77f)
+        val match = event.copy(adaptiveScore = .73f, strongOverlap = true)
+        assertNull(recover(match.copy(strongOverlap = false), raw = raw, clean = clean))
+        assertNull(recover(match.copy(adaptiveScore = .69f), raw = raw, clean = clean))
+        assertNull(recover(match, raw = raw, clean = WakeLevels(-29f, -77f)))
+        assertNull(recover(match, raw = WakeLevels(-34f, -86f), clean = clean))
+        assertNull(recover(match, raw = raw, clean = WakeLevels(-21f, -100f)))
+        assertNull(recover(match, raw = music, clean = clean))
+        assertNull(recover(match, raw = raw, clean = music))
+        assertNotNull(recover(match, raw = WakeLevels(-36f, -85f), clean = WakeLevels(-28f, -85f)))
+    }
+
     @Test fun preserveDirectLookVacancyAndManualLimits() {
         for (t in listOf(.65f, .95f, 1f, Float.NaN)) assertNull(recover(t = t))
         assertNull(recover(event.copy(detected = true)))

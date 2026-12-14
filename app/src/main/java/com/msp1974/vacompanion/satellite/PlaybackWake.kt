@@ -84,13 +84,19 @@ object PlaybackWake {
         // Without a local playback reference require the strongest independent
         // result and a measured noisy room. Ignore digital silence and bad levels.
         if (!playing && event.companionScore != primary) return null
-        val minimumFloor = if (playing) -65f else -48f
+        // Some Portal+ inputs suppress music down to a real -74 dBFS floor.
+        // A quiet floor is not a silent recorder. Require strong, sustained
+        // foreground on both channels before admitting this extra case.
+        val minimumFloor = if (playing) -85f else -48f
         if ((raw.ambient ?: return null) !in minimumFloor..0f ||
             (clean.ambient ?: return null) !in minimumFloor..0f ||
             (raw.speech ?: return null) !in -36f..0f ||
             (clean.speech ?: return null) !in -32f..0f) return null
         val before = raw.rise ?: return null
         val after = clean.rise ?: return null
+        if (playing && (raw.ambient < -65f || clean.ambient < -65f) &&
+            (before < 14f || after < 14f || clean.speech < -28f ||
+                primary < 0.70f || !event.strongOverlap)) return null
         val required = when {
             playing && before >= 3f && after >= 10f -> 0.55f
             before >= 6f && after >= 6f -> 0.55f
