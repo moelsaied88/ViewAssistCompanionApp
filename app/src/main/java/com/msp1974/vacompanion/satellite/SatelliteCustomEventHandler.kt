@@ -95,38 +95,35 @@ class SatelliteCustomEventHandler(
      * one. It never pauses or stops music: on the Portals, camera motion was taken for a wave and
      * paused the music, with no wake word heard.
      *
-     * With no reply to stop, the wave goes to Home Assistant as the idle wave gesture instead (see
-     * [IDLE_WAVE_GESTURE]), for automations such as moving on to a recipe's next step. Either way,
-     * every wave is reported to Home Assistant ("wave", fired there as vaca_wave), with what it did
+     * Only an idle device may send [IDLE_WAVE_GESTURE]. Listening, waiting for an answer,
+     * music and alarms must not advance a recipe. Every wave is reported to Home Assistant ("wave", fired there as vaca_wave), with what it did
      * and what was playing, so a false one can be told apart.
      */
     private suspend fun handleWave(wave: WaveDetection) {
         val detected = "Wave: detected (reversals=${wave.reversals}, area=${(wave.area * 100).roundToInt()}%)"
         val voicePlayer = satellite.mediaManager.voicePlayer
+        // Read the voice state after switching threads for the player query. No suspension
+        // between deciding to stop a reply and stopping it.
+        val musicPlaying = withContext(Dispatchers.Main) { MusicPlayerService.sInstance?.isPlaying() == true }
         val responding = satellite.isResponding()
         val speaking = voicePlayer.isPlaying()
-        val musicPlaying = withContext(Dispatchers.Main) { MusicPlayerService.sInstance?.isPlaying() == true }
-        val action = when {
-            !config.waveToStop -> {
-                // Only reachable if the camera's analysis was already running when it was turned off.
-                Timber.i("$detected, wave to stop is off, ignored")
-                "ignored_off"
-            }
-            responding || speaking -> {
-                Timber.i("$detected, stopping reply")
-                // The same stop as a stop word or a wake word heard mid-reply: HA is told the audio
-                // has stopped, and the pipeline's end stops the voice player and unducks the music.
+        val sendspinPlaying = config.sendspinPlaying
+        val decision = VoiceEventPolicy.wave(
+            enabled = config.waveToStop,
+            alarm = satellite.mediaManager.alarmPlayer.isSounding(),
+            speaking = speaking,
+            responding = responding,
+            music = musicPlaying || sendspinPlaying,
+        )
+        val action = when (decision) {
+            WaveAction.REPLY -> {
                 satellite.stopAudioPipeline()
-                if (!responding) voicePlayer.stop()
-                "stopped_reply"
+                decision.event
             }
-            else -> {
-                if (musicPlaying || config.sendspinPlaying) {
-                    Timber.i("$detected, music playing, left alone")
-                }
-                if (sendIdleWave(detected)) "idle_gesture" else "idle_gesture_repeat"
-            }
+            WaveAction.IDLE -> if (sendIdleWave(detected)) decision.event else "idle_gesture_repeat"
+            else -> decision.event
         }
+        Timber.i("$detected, $action")
         satellite.sendCustomEvent("wave", buildJsonObject {
             put("time", DateTimeFormatter.ISO_INSTANT.format(Instant.now()))
             put("action", action)
@@ -136,7 +133,7 @@ class SatelliteCustomEventHandler(
             put("responding", responding)
             put("speaking", speaking)
             put("music_playing", musicPlaying)
-            put("sendspin_playing", config.sendspinPlaying)
+            put("sendspin_playing", sendspinPlaying)
         })
     }
 
@@ -192,8 +189,8 @@ class SatelliteCustomEventHandler(
                 volumeManager.setVolume(AudioManager.STREAM_ALARM, event.newValue as Int)
             }
             "wakeWord", "wakeWordSound", "wakeWordThreshold", "wakeWordEngine" -> {
-                scope.launch {
-                    satellite.restartWakeWordDetection()
+                if (VoiceEventPolicy.restartForWakeSetting(event.eventName, config.wakeWordEngine)) {
+                    scope.launch { satellite.restartWakeWordDetection() }
                 }
             }
             "recognitionError" -> {
@@ -305,7 +302,7 @@ class SatelliteCustomEventHandler(
                 val infoBuilder = WyomingInfoBuilder(deviceManager)
                 satellite.sendEvent("info", infoBuilder.buildInfo())
             }
-            "updateCustomFiles" -> {
+            "updateCustomFiles", "waveToStop" -> {
                 satellite.sendCapabilities()
             }
             "gesture" -> {

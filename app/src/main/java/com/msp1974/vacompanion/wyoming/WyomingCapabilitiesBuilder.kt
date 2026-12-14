@@ -1,5 +1,8 @@
 package com.msp1974.vacompanion.wyoming
 
+import android.os.Process
+import android.os.SystemClock
+import com.msp1974.vacompanion.BuildConfig
 import com.msp1974.vacompanion.device.DeviceManager
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.JsonObject
@@ -20,7 +23,17 @@ class WyomingCapabilitiesBuilder @Inject constructor(deviceManager: DeviceManage
         val availableAlarms = config.availableAlarms
 
         return buildJsonObject {
-           baseCapabilities.forEach { (key, value) -> put(key, value) }
+            baseCapabilities.forEach { (key, value) -> put(key, value) }
+            put("app_build", buildJsonObject {
+                put("version_code", BuildConfig.VERSION_CODE)
+                put("built_at_ms", BuildConfig.BUILD_TIME)
+                put("started_at_ms", processStartedAtMs)
+                put("wave_to_stop", config.waveToStop)
+                if (BuildConfig.SOURCE_COMMIT.isNotEmpty()) put("commit", BuildConfig.SOURCE_COMMIT)
+                if (BuildConfig.TEST_BUILD && BuildConfig.JARVIS_RUN.isNotEmpty()) {
+                    put("release", BuildConfig.JARVIS_RUN)
+                }
+            })
             putJsonArray("wake_sounds") {
                 availableWakeSounds.forEach { sound ->
                     add(buildJsonObject {
@@ -38,5 +51,11 @@ class WyomingCapabilitiesBuilder @Inject constructor(deviceManager: DeviceManage
                 }
             }
         }
+    }
+
+    private companion object {
+        // Keep this stable across Wyoming reconnects, including wall clock adjustments.
+        val processStartedAtMs = System.currentTimeMillis() -
+            (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime())
     }
 }

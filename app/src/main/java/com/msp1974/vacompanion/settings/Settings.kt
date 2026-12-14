@@ -168,9 +168,14 @@ class APPConfig @Inject constructor(val context: Context) {
         onValueChangedListener(property, oldValue, newValue)
     }
 
-    var wakeWordThreshold: Float by Delegates.observable(DEFAULT_WAKE_WORD_THRESHOLD) { property, oldValue, newValue ->
-        onValueChangedListener(property, oldValue, newValue)
-    }
+    // LiveKit reads this from its scoring thread without rebuilding the wake stream.
+    @Volatile
+    var wakeWordThreshold: Float = DEFAULT_WAKE_WORD_THRESHOLD
+        set(value) {
+            val old = field
+            field = value
+            onValueChangedListener(this::wakeWordThreshold, old, value)
+        }
 
     var continueConversation: Boolean by Delegates.observable(false) { property, oldValue, newValue ->
         onValueChangedListener(property, oldValue, newValue)

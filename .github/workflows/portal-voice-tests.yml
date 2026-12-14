@@ -1,0 +1,42 @@
+name: Portal voice unit tests
+
+on:
+  push:
+    branches: ['codex/portal-voice-android']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      # The fork has no Firebase project, so a placeholder lets the build run; Firebase then
+      # does nothing on the test device.
+      - name: Placeholder Google Services file
+        run: |
+          cat > app/google-services.json <<'JSON'
+          {
+            "project_info": {"project_number": "000000000000", "project_id": "vaca-test-build", "storage_bucket": "vaca-test-build.appspot.com"},
+            "client": [
+              {"client_info": {"mobilesdk_app_id": "1:000000000000:android:0000000000000000", "android_client_info": {"package_name": "com.msp1974.vacompanion"}}, "api_key": [{"current_key": "placeholder"}]},
+              {"client_info": {"mobilesdk_app_id": "1:000000000000:android:0000000000000001", "android_client_info": {"package_name": "com.msp1974.vacompanion.mictest"}}, "api_key": [{"current_key": "placeholder"}]}
+            ],
+            "configuration_version": "1"
+          }
+          JSON
+
+      - name: Unit tests
+        run: chmod +x ./gradlew && ./gradlew testDebugUnitTest

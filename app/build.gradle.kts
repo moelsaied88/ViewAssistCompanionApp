@@ -20,6 +20,15 @@ tasks.register("printVersionName") {
     }
 }
 
+// The CI run number is meaningful only for the workflow that publishes jarvis-N.
+val sourceCommit = providers.environmentVariable("GITHUB_SHA").orNull
+    ?.takeIf { it.matches(Regex("[0-9a-f]{40}")) }.orEmpty()
+val releaseWorkflow = providers.environmentVariable("GITHUB_WORKFLOW_REF").orNull
+    ?.substringBefore('@')?.endsWith("/.github/workflows/test-build.yml") == true
+val jarvisRun = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull
+    ?.takeIf { releaseWorkflow && sourceCommit.isNotEmpty() && it.matches(Regex("[1-9][0-9]{0,17}")) }
+    ?.let { "jarvis-$it" }.orEmpty()
+
 android {
     namespace = "com.msp1974.vacompanion"
     compileSdk = 36
@@ -44,6 +53,8 @@ android {
         versionName = "0.14.1"
         versionCode = code
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "SOURCE_COMMIT", "\"$sourceCommit\"")
+        buildConfigField("String", "JARVIS_RUN", "\"$jarvisRun\"")
         buildConfigField("long", "BUILD_TIME", "${System.currentTimeMillis()}L")
     }
 
