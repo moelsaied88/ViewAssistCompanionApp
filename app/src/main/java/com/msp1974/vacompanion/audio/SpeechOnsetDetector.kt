@@ -30,6 +30,8 @@ class SpeechOnsetDetector(
     private var quietMs = 0
     private var floorDbfs: Float? = null
     private var heard = false
+    @Volatile var pendingSpeech = false
+        private set
 
     /** The background level in dBFS, or null before the first frame. */
     val backgroundDbfs: Float?
@@ -58,6 +60,7 @@ class SpeechOnsetDetector(
             if (quietMs > maxGapMs) loudMs = 0
             updateFloor(level)
         }
+        pendingSpeech = !heard && loudMs >= 120 && quietMs <= 80
         return heard
     }
 

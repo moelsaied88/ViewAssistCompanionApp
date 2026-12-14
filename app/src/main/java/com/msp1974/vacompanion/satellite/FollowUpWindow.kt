@@ -68,9 +68,13 @@ class FollowUpWindow(
         }
     }
 
-    /** Waits up to [timeoutMs] for speech to start. True if it did. */
-    suspend fun awaitSpeech(timeoutMs: Long): Boolean =
-        withTimeoutOrNull(timeoutMs) { speech.await() } ?: false
+    /** Give an onset already in progress one short chance to finish qualifying. */
+    suspend fun awaitSpeech(timeoutMs: Long): Boolean {
+        val result = withTimeoutOrNull(timeoutMs) { speech.await() }
+        if (result != null) return result && !cancelled
+        if (timeoutMs <= 0 || cancelled || !detector.pendingSpeech) return false
+        return withTimeoutOrNull(240L) { speech.await() } == true && !cancelled
+    }
 
     /** The audio from just before speech started, then live audio, until [cancel]. */
     val frames: Flow<ShortArray> = channel.receiveAsFlow()

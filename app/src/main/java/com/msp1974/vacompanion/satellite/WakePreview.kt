@@ -23,6 +23,15 @@ object WakePreview {
         return minOf(raw.speech ?: normal, normal + 2f)
     }
 
+    // Communicate only a coarse relative lift. The quieter of the raw and
+    // post-canceller measurements prevents the loudspeaker alone from winning.
+    fun clarity(raw: WakeLevels, processed: WakeLevels): Int? {
+        val a = raw.rise ?: return null
+        val b = processed.rise ?: return null
+        if (!a.isFinite() || !b.isFinite()) return null
+        return minOf(a, b).coerceIn(0f, 24f).toInt()
+    }
+
     fun mayStream(won: Boolean, spoken: Boolean, muted: Boolean, connected: Boolean): Boolean =
         won && connected && (!spoken || !muted)
 }

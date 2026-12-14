@@ -12,6 +12,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PreRollRingTest {
+    @Test
+    fun quietPrefixTrimCountsSamplesAndKeepsEveryWordThroughLiveHandoff() = runBlocking {
+        val mic = newMic()
+        val ring = PreRollRing(mic, this)
+        ring.start()
+        settle()
+        repeat(25) { mic.emit(frame(if (it < 10) 0 else 1000 + it, 1280)) }
+        settle()
+        val buffer = DetectionBuffer(ring, trimQuiet = true)
+        try {
+            assertEquals(1360, buffer.preRollMs)
+            mic.emit(frame(2345, 1280))
+            val got = kotlinx.coroutines.withTimeout(1500L) { buffer.frames.take(18).toList() }
+            assertEquals(listOf(0, 0) + (1010..1024).toList() + 2345, got.values())
+        } finally {
+            buffer.cancel()
+            ring.stop()
+        }
+    }
+
 
     private fun frame(n: Int, size: Int = 1) = ShortArray(size) { n.toShort() }
 

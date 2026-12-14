@@ -55,6 +55,7 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
         /** The wake word threshold in force on that device (0..1); null from a version that doesn't say. */
         val threshold: Float? = null,
         val foreground: Boolean = false,
+        val clarity: Int? = null,
     )
 
     /** Which of the rules in the class notes picked the winner. [key] is the name sent to Home Assistant. */
@@ -70,6 +71,8 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
         /** Rule 2: the highest wake word score by [SCORE_MARGIN]. */
         SCORE_BY_MARGIN("score_by_margin"),
         FOREGROUND("foreground"),
+        CLEAR_SPEECH("clear_speech"),
+        CONTINUATION("continuation"),
         /** Rule 3: it last handled this wake word. */
         LAST_HANDLER("last_handler"),
         /** Rule 4: the highest wake word score. */
@@ -96,8 +99,8 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
     fun decide(group: String, contenders: List<Contender>): Decision? {
         if (contenders.isEmpty()) return null
         val now = clock()
-        val handler = lastHandler[group]?.takeIf { now - it.at <= LAST_HANDLER_MEMORY_MS }?.sender
-        val picked = pickWithRule(contenders, handler) ?: return null
+        val last = lastHandler[group]?.takeIf { now - it.at in 0L..LAST_HANDLER_MEMORY_MS }
+        val picked = pickWithRule(contenders, last?.sender, last != null && now - last.at <= 15_000L) ?: return null
         val best = picked.contender
         // A device that interrupted its response didn't answer anything new.
         if (!best.responding) lastHandler[group] = Handled(best.sender, now)
@@ -149,7 +152,7 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
             pickWithRule(contenders, lastHandler)?.contender
 
         /** Applies the rules above and says which one chose. Null if nobody should answer. */
-        fun pickWithRule(contenders: List<Contender>, lastHandler: String?): Picked? {
+        fun pickWithRule(contenders: List<Contender>, lastHandler: String?, recent: Boolean = false): Picked? {
             // A near miss doesn't count once the same device has reported the wake word itself.
             val heard = contenders.filterNot { it.near }
             if (heard.isEmpty()) return null
@@ -193,6 +196,24 @@ class WakeWordArbiter(private val clock: () -> Long = SystemClock::elapsedRealti
             }
             val score = scoreOf(usable)
             val best = usable.maxWith(compareBy<Contender> { score(it) }.thenByDescending { it.sender })
+            // Only refine genuine ties among full detections. Keep the original
+            // rules for older devices, interruptions and incomplete evidence.
+            if (usable.all { it.levelDb?.isFinite() == true && it.clarity != null && !it.responding }) {
+                val clear = usable.maxBy { it.clarity!! }
+                if (clear.clarity!! >= 10 && usable.all { it === clear || clear.clarity!! - it.clarity!! >= 6 } &&
+                    score(best) - score(clear) < SCORE_MARGIN - SCORE_EPSILON) {
+                    return Picked(clear, Rule.CLEAR_SPEECH)
+                }
+                // In the first 15 s only, favour a continuing speaker over a
+                // small model swing. A change of position or speech quality wins.
+                if (recent) usable.firstOrNull { it.sender == lastHandler }?.let { old ->
+                    if (old !== best && old.clarity!! >= 8 && clear.clarity!! - old.clarity!! <= 2 &&
+                        usable.maxOf { it.levelDb!! } - old.levelDb!! <= 1.5f &&
+                        score(best) - score(old) in SCORE_MARGIN..0.075f) {
+                        return Picked(old, Rule.CONTINUATION)
+                    }
+                }
+            }
             // Rule 2: the clearly highest score.
             if (usable.all { it === best || score(best) - score(it) >= SCORE_MARGIN - SCORE_EPSILON }) {
                 return Picked(best, Rule.SCORE_BY_MARGIN)

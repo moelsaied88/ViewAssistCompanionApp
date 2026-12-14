@@ -81,8 +81,10 @@ class PreRollRing(
      * Sends what was kept into [channel], then every new frame until the returned function is
      * called. Returns how many samples were kept, so the reader knows how long the pre-roll is.
      */
-    fun tap(channel: SendChannel<ShortArray>, limit: Int = Int.MAX_VALUE): Pair<Int, () -> Unit> = synchronized(lock) {
-        val count = minOf(samples, limit.coerceAtLeast(0))
+    fun tap(channel: SendChannel<ShortArray>, limit: Int = Int.MAX_VALUE,
+            trimQuiet: Boolean = false): Pair<Int, () -> Unit> = synchronized(lock) {
+        val drop = if (trimQuiet && !muted.value) QuietLead.drop(frames, samples) else 0
+        val count = minOf(samples - drop, limit.coerceAtLeast(0))
         var skip = samples - count
         for (frame in frames) {
             if (skip >= frame.size) {

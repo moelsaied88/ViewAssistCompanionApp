@@ -8,6 +8,21 @@ import kotlin.math.abs
 import kotlin.random.Random
 
 class EchoAlignerTest {
+    @Test
+    fun reacquireEchoAfterPlaybackGapWithoutJumpingInSilence() {
+        val aligner = EchoAligner()
+        run(aligner, 3.0, 1600)
+        val held = aligner.delaySamples
+        assertTrue(abs(aligner.estimateSamples - 1600) <= 4)
+        val zero = ShortArray(160)
+        val out = ShortArray(160)
+        repeat(300) { aligner.process(zero, 0, zero, 0, out, 0, 160) }
+        assertEquals(held, aligner.delaySamples)
+        assertEquals(-1, aligner.estimateSamples)
+        run(aligner, 4.0, 3200)
+        assertTrue(abs(aligner.estimateSamples - 3200) <= 4)
+    }
+
 
     private val frame = 160
     private val margin = EchoAligner.MARGIN_SAMPLES

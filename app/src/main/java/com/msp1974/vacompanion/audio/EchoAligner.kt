@@ -46,6 +46,7 @@ class EchoAligner(private val leadSamples: Int = DEFAULT_LEAD_SAMPLES) {
     private val fft = Fft(FFT_SIZE)
     private val window = FloatArray(BLOCK_8K) { (0.5 - 0.5 * cos(2.0 * PI * it / BLOCK_8K)).toFloat() }
     private var accumulated = 0
+    private var inactive = 0
 
     private var candidate = -1
     private var agreeing = 0
@@ -125,7 +126,22 @@ class EchoAligner(private val leadSamples: Int = DEFAULT_LEAD_SAMPLES) {
             im[k] = v
         }
         // Nothing playing, or a silent microphone: nothing to learn from.
-        if (refEnergy / refLen < MIN_REF_POWER || micEnergy / BLOCK_8K < MIN_MIC_POWER) return
+        if (refEnergy / refLen < MIN_REF_POWER || micEnergy / BLOCK_8K < MIN_MIC_POWER) {
+            // Two agreeing peaks must come from the same playback interval.
+            // After a pause keep the applied alignment but relearn the path
+            // without averaging in a previous player or Bluetooth route.
+            agreeing = 0
+            candidate = -1
+            if (++inactive == 8) {
+                accRe.fill(0f)
+                accIm.fill(0f)
+                accumulated = 0
+                confidence = 0f
+                estimateSamples = -1
+            }
+            return
+        }
+        inactive = 0
 
         fft.transform(re, im)
         // Split into the two spectra and form the phase-only cross spectrum conj(M) R.

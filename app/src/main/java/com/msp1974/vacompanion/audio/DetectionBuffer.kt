@@ -48,8 +48,9 @@ class DetectionBuffer private constructor(capacityFrames: Int) {
     constructor(
         preRoll: PreRollRing,
         capacityFrames: Int = DEFAULT_CAPACITY_FRAMES + PRE_ROLL_FRAMES,
+        trimQuiet: Boolean = false,
     ) : this(capacityFrames) {
-        val (samples, stop) = preRoll.tap(channel)
+        val (samples, stop) = preRoll.tap(channel, trimQuiet = trimQuiet)
         preRollMs = samples * 1000 / VACAAudioFormat.SAMPLE_RATE_HZ
         detach = stop
     }

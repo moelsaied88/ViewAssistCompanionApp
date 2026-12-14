@@ -24,6 +24,14 @@ object PlaybackWake {
             (processed.rise ?: MISSING_DB) >= 6f &&
             (!playing || foreground(raw, processed))
 
+    /** Loud local music can mask the raw lift even when cancellation leaves
+     * a clear nearby voice. Require paired evidence and a stronger clean lift.
+     */
+    fun maskedVoice(raw: WakeLevels, processed: WakeLevels, primary: Float): Boolean =
+        primary in 0.66f..1f && (raw.speech ?: MISSING_DB) >= -38f &&
+            (raw.rise ?: MISSING_DB) in 3f..7f && (processed.rise ?: MISSING_DB) >= 14f &&
+            (processed.speech ?: MISSING_DB) >= -30f
+
     // Agreement carries the recent LiveKit score, never the companion's much
     // higher confidence. A recovered candidate must still win and be verified.
     fun recoverPair(
@@ -31,7 +39,8 @@ object PlaybackWake {
     ): WakeWordDetection? {
         val recent = event.companionScore ?: return null
         if (event.wakeWordId != "hey_jarvis" || event.detected || recent !in 0.32f..1f ||
-            event.score !in 0f..1f || !paired(raw, processed, playing)) return null
+            event.score !in 0f..1f || (!paired(raw, processed, playing) &&
+                !(playing && maskedVoice(raw, processed, recent)))) return null
         return event.copy(score = maxOf(event.score, recent), verifyPair = true)
     }
 
