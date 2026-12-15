@@ -3,6 +3,7 @@ package com.msp1974.vacompanion.audio
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import com.msp1974.vacompanion.BuildConfig
 import com.msp1974.vacompanion.device.DeviceManager
 import com.msp1974.vacompanion.utils.Permissions
 import kotlinx.coroutines.CancellationException
@@ -74,6 +75,11 @@ class MicrophoneAudioStream(
         if (!Permissions(context, deviceManager).hasPermission(Manifest.permission.RECORD_AUDIO)) {
             Timber.w("Microphone not opened - RECORD_AUDIO permission not granted")
             return@channelFlow
+        }
+        if (BuildConfig.TEST_BUILD && BuildConfig.ARRAY_TRIAL) {
+            withContext(Dispatchers.IO) {
+                MicArrayTrial.runOnce(context, deviceManager.config) { isActive }
+            }
         }
         level.reset()
         outputLevel.reset()

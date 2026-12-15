@@ -23,6 +23,7 @@ tasks.register("printVersionName") {
 // The CI run number is meaningful only for the workflow that publishes jarvis-N.
 val sourceCommit = providers.environmentVariable("GITHUB_SHA").orNull
     ?.takeIf { it.matches(Regex("[0-9a-f]{40}")) }.orEmpty()
+val arrayTrial = providers.environmentVariable("PORTAL_ARRAY_TRIAL").orNull == "1"
 val releaseWorkflow = providers.environmentVariable("GITHUB_WORKFLOW_REF").orNull
     ?.substringBefore('@')?.endsWith("/.github/workflows/test-build.yml") == true
 val jarvisRun = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull
@@ -55,6 +56,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "SOURCE_COMMIT", "\"$sourceCommit\"")
         buildConfigField("String", "JARVIS_RUN", "\"$jarvisRun\"")
+        buildConfigField("boolean", "ARRAY_TRIAL", arrayTrial.toString())
         buildConfigField("long", "BUILD_TIME", "${System.currentTimeMillis()}L")
     }
 
