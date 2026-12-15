@@ -2,7 +2,7 @@ name: Portal voice unit tests
 
 on:
   push:
-    branches: ['codex/portal-voice-android', 'codex/portal-wake-playback', 'codex/portal-foreground-rescue', 'codex/portal-early-listening', 'codex/portal-adaptive-listening', 'codex/portal-listening-resilience', 'codex/portal-room-votes', 'codex/portal-music-sensitivity', 'codex/portal-pip']
+    branches: ['codex/portal-voice-android', 'codex/portal-wake-playback', 'codex/portal-foreground-rescue', 'codex/portal-early-listening', 'codex/portal-adaptive-listening', 'codex/portal-listening-resilience', 'codex/portal-room-votes', 'codex/portal-music-sensitivity', 'codex/portal-pip', 'codex/portal-jarvis-wake']
 
 permissions:
   contents: read

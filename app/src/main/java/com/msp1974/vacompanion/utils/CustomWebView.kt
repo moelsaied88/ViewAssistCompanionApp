@@ -361,6 +361,18 @@ class CustomWebView @JvmOverloads constructor(
         }
     }
 
+    // Called on the UI thread. Send only the indicator bit to the current HA dashboard.
+    fun showJarvisCue(visible: Boolean) {
+        runCatching {
+            if (!::deviceManager.isInitialized || !isShowingHomeAssistant()) return
+            evaluateJavascript(
+                "if (location.pathname.split('/')[1] === 'portal-next') " +
+                    "window.dispatchEvent(new CustomEvent('vaca-jarvis-cue',{detail:$visible}));",
+                null
+            )
+        }.onFailure { Timber.d("Jarvis cue unavailable") }
+    }
+
     // True if the page currently in the WebView is served by the configured HA server.
     private fun isShowingHomeAssistant(): Boolean {
         val current = url?.toUri() ?: return false

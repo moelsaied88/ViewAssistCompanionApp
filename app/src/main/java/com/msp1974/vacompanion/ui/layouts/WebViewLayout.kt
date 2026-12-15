@@ -63,6 +63,12 @@ fun WebViewScreen (webView: CustomWebView, vaViewModel: VAViewModel = viewModel(
         }
     }
 
+    // Share the existing local glow signal without waiting for the HA satellite state.
+    // This is a visual hint only, including the brief preview before the room vote.
+    LaunchedEffect(webView, vaUiState.assistListening) {
+        webView.showJarvisCue(vaUiState.assistListening)
+    }
+
     LaunchedEffect(webView) {
         webView.setOnGestureListener(object : WebViewGestureDetector.OnGestureListener {
             override fun onSwipe(
