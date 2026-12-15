@@ -25,7 +25,13 @@ internal class JarvisAgreement {
     var musicScore: Float? = null
         private set
 
+    // A reply would stop before Home Assistant has a chance to reject a
+    // sound-alike. Require a stricter sustained match for this path only.
+    var replyConfirmed = false
+        private set
+
     fun observe(primary: Float, other: Float, detected: Boolean): Float? {
+        replyConfirmed = false
         overlapScore = null
         strongOverlap = false
         adaptiveScore = null
@@ -71,10 +77,12 @@ internal class JarvisAgreement {
                 prior = supported
             }
         }
+        replyConfirmed = confidence >= 0.995f && recent >= 0.42f
         return recent.takeIf { confidence >= 0.99f && it >= 0.32f }
     }
 
     fun reset() {
+        replyConfirmed = false
         overlapScore = null
         strongOverlap = false
         adaptiveScore = null

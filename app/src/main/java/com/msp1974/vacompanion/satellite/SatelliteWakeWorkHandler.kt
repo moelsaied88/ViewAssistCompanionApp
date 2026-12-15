@@ -242,8 +242,7 @@ abstract class SatelliteWakeWorkHandler(
                             } ?: ReplyEvidence.Kind.UNKNOWN
                             val self = ReplyWake.rejectEcho(kind, it.detection)
                             val direct = !self && it.detection.detected && it.detection.score >= threshold
-                            val interruption = if (!direct && !self && replyId != null &&
-                                (it.detection.companionScore != null || it.detection.adaptiveScore != null) &&
+                            val interruption = if (!direct && !self && replyId != null && it.detection.replyConfirmed &&
                                 config.lookToTalkActiveThreshold == null && verifiedReplyId() == replyId) {
                                 ReplyWake.recover(it.detection, kind, threshold, margin,
                                     microphone.level.wakeLevels(), microphone.outputLevel.wakeLevels(),

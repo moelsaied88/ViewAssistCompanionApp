@@ -17,7 +17,7 @@ class ReplyInterruptionTest {
     private val voice = noise(4480)
     private val mic = noise(1280)
     private val probe = ReplyEvidence()
-    private val hit = WakeWordDetection("hey_jarvis", "Hey Jarvis", false, .21f, companionScore = .51f)
+    private val hit = WakeWordDetection("hey_jarvis", "Hey Jarvis", false, .21f, companionScore = .51f, replyConfirmed = true)
     private val near = WakeLevels(-24f, -42f)
 
     @Test fun voiceReferenceExcludesMusicAndClearsMissingSlots() {
@@ -96,7 +96,8 @@ class ReplyInterruptionTest {
         assertEquals(.51f, ok.score, .0001f)
         assertEquals(123L, ok.replyTurn!!)
         assertTrue(WakeCheckPolicy.needsCheck(true, ok.score, .80f, true, ok.verifyPair))
-        assertNotNull(recover(hit.copy(companionScore = null, adaptiveScore = .57f)))
+        assertNull(recover(hit.copy(companionScore = null, adaptiveScore = .57f)))
+        assertNull(recover(hit.copy(replyConfirmed = false)))
     }
 
     @Test fun weakStaleSingleModelAndProtectedSettingsStayOut() {

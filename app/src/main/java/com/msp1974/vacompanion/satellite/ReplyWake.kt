@@ -18,12 +18,11 @@ internal object ReplyWake {
             event.wakeWordId != "hey_jarvis" || event.detected || ageMs !in 0L..240L ||
             event.score !in 0f..1f || event.score >= threshold ||
             (clipped ?: return null) !in 0f..0.005f) return null
-        // The companion contributes a confidence check, never its much higher
-        // score to the room vote. Both alternatives use recent LiveKit scores.
-        val strict = event.companionScore?.takeIf { it in 0.42f..1f }
-        val repeated = event.adaptiveScore?.takeIf { it in 0.55f..1f }
-        val primary = maxOf(strict ?: 0f, repeated ?: 0f)
-        if (primary == 0f || primary >= threshold ||
+        // Vote only with LiveKit's score. The stricter, sustained companion
+        // result is required because even a rejected check cuts off speech.
+        if (!event.replyConfirmed) return null
+        val primary = event.companionScore?.takeIf { it in 0.42f..1f } ?: return null
+        if (primary >= threshold ||
             (raw.speech ?: return null) !in -38f..0f || (clean.speech ?: return null) !in -32f..0f ||
             (raw.ambient ?: return null) !in -90f..0f || (clean.ambient ?: return null) !in -95f..0f ||
             (raw.rise ?: return null) < 4f || (clean.rise ?: return null) < 10f) return null

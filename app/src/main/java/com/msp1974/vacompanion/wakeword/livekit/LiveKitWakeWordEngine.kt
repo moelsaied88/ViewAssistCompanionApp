@@ -128,7 +128,7 @@ class LiveKitWakeWordEngine(
                                         if (paired == null) detection else detection.copy(
                                             companionScore = paired.score, overlapScore = paired.overlap,
                                             strongOverlap = paired.strong, adaptiveScore = paired.adaptive,
-                                            musicScore = paired.music,
+                                            musicScore = paired.music, replyConfirmed = paired.replyConfirmed,
                                         )
                                     ))
                                 }

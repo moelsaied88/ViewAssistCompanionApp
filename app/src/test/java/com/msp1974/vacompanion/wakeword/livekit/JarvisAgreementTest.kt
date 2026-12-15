@@ -13,6 +13,21 @@ class JarvisAgreementTest {
         return gate.observe(0f, 1f, false)
     }
 
+    @Test fun repliesRequireStrongerSustainedSupportThanOrdinaryPairedWakes() {
+        prime()
+        repeat(3) { gate.observe(.65f, .994f, false) }
+        assertFalse(gate.replyConfirmed)
+        assertNotNull(gate.observe(.65f, .994f, false))
+        repeat(3) { gate.observe(.65f, .999f, false) }
+        assertTrue(gate.replyConfirmed)
+        gate.observe(.7f, .98f, false)
+        assertFalse(gate.replyConfirmed)
+        repeat(3) { gate.observe(.65f, .999f, false) }
+        assertTrue(gate.replyConfirmed)
+        gate.reset()
+        assertFalse(gate.replyConfirmed)
+    }
+
     @Test fun oneDetectorAloneCannotRecover() {
         prime()
         repeat(30) { assertNull(gate.observe(0.2f, 1f, false)) }
