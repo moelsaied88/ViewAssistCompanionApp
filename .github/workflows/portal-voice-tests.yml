@@ -2,7 +2,7 @@ name: Portal voice unit tests
 
 on:
   push:
-    branches: ['codex/portal-voice-android', 'codex/portal-wake-playback', 'codex/portal-foreground-rescue', 'codex/portal-early-listening', 'codex/portal-adaptive-listening', 'codex/portal-listening-resilience', 'codex/portal-room-votes', 'codex/portal-music-sensitivity', 'codex/portal-pip', 'codex/portal-jarvis-wake', 'codex/portal-wake-delivery', 'codex/portal-mic-array', 'codex/portal-music-echo']
+    branches: ['codex/portal-voice-android', 'codex/portal-wake-playback', 'codex/portal-foreground-rescue', 'codex/portal-early-listening', 'codex/portal-adaptive-listening', 'codex/portal-listening-resilience', 'codex/portal-room-votes', 'codex/portal-music-sensitivity', 'codex/portal-pip', 'codex/portal-jarvis-wake', 'codex/portal-wake-delivery', 'codex/portal-mic-array', 'codex/portal-music-echo', 'codex/portal-reply-interruption']
 
 permissions:
   contents: read
@@ -53,7 +53,7 @@ jobs:
           python3 - <<'PYCODE'
           import glob, xml.etree.ElementTree as ET
           suites = [ET.parse(path).getroot() for path in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')]
-          for name in ('PortalListening', 'CaptureGuard', 'JarvisAgreement', 'WakeHandoff', 'WakePreviewTest', 'AdaptiveListeningTest', 'ListeningResilienceTest', 'RoomVoteSafetyTest', 'MusicSensitivityTest', 'PipLevelsTest', 'WakeDeliveryTest', 'MicArrayStatsTest', 'MusicEchoTest', 'PlaybackWindowTest', 'MusicWakeTest'):
+          for name in ('PortalListening', 'CaptureGuard', 'JarvisAgreement', 'WakeHandoff', 'WakePreviewTest', 'AdaptiveListeningTest', 'ListeningResilienceTest', 'RoomVoteSafetyTest', 'MusicSensitivityTest', 'PipLevelsTest', 'WakeDeliveryTest', 'MicArrayStatsTest', 'MusicEchoTest', 'PlaybackWindowTest', 'MusicWakeTest', 'ReplyInterruptionTest'):
               assert any(name in suite.get('name') for suite in suites)
           for field in ('tests', 'failures', 'errors', 'skipped'):
               print(field, sum(int(suite.get(field)) for suite in suites))

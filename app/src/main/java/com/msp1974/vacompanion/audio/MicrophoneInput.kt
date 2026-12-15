@@ -35,6 +35,10 @@ class MicrophoneInput (
 
     private val gate = MicGate()
     internal var musicEcho: MusicEcho? = null
+    internal var replyEvidence: ReplyEvidence? = null
+    internal var replyTurn: () -> Long? = { null }
+    private val voiceReference = ShortArray(ReplyEvidence.WINDOW)
+    private val voiceSource by lazy { EchoReference.shared.source("voice") }
     internal var listeningForCommand: () -> Boolean = { false }
     private val playbackWindow = if (BuildConfig.TEST_BUILD) PlaybackWindow() else null
 
@@ -243,6 +247,7 @@ class MicrophoneInput (
         val webRtc = this.webRtc
         if (audioRecord == null) {
             musicEcho?.reset()
+            replyEvidence?.reset()
             return ShortArray(0)
         }
         // Recording both microphones: twice the samples (interleaved), combined back to bufferSize
@@ -275,6 +280,7 @@ class MicrophoneInput (
                     // Keep elapsed audio time in both histories. A closed gate must not
                     // make an old conversation look like present background noise.
                     musicEcho?.reset()
+                    replyEvidence?.reset()
                     return ShortArray(frame.size).also { silence ->
                         outputLevel?.update(silence, sampleRateInHz)
                     }
@@ -283,6 +289,17 @@ class MicrophoneInput (
                 // raises or lowers that, unless the microphone is being turned right down.
                 val micGainDb = config.micGain.toFloat().coerceIn(-MIC_GAIN_LIMIT_DB, MIC_GAIN_LIMIT_DB)
                 val suppressed = suppressor.isSuppressed
+                // Compare only during an active spoken reply. Read the exact
+                // voice track independently of any music still playing.
+                replyEvidence?.let { evidence ->
+                    val turn = replyTurn()
+                    if (turn == null || suppressed || webRtc?.echoCancellation != true) evidence.reset()
+                    else {
+                        voiceSource.copyWindow(voiceReference, captureEnd, leadFrames = 2)
+                        evidence.observe(turn, System.identityHashCode(audioRecord),
+                            android.os.SystemClock.elapsedRealtime(), processed, voiceReference)
+                    }
+                }
                 musicEcho?.let { guard ->
                     if (webRtc == null || suppressed || !config.echoCancellation || config.isMuted ||
                         config.wakeLevelCalibration.isActive || (!config.sendspinPlaying &&
@@ -302,9 +319,11 @@ class MicrophoneInput (
                 }
             }
             musicEcho?.reset()
+            replyEvidence?.reset()
             return frame
         }
         musicEcho?.reset()
+        replyEvidence?.reset()
         return ShortArray(0)
     }
 

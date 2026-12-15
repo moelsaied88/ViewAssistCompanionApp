@@ -13,7 +13,27 @@ internal class ReplyOverlap(private val rate: Int, private val width: Int, priva
     private var first = -1L
     private var armed = true
 
-    fun mix(input: ByteArray, now: Long, eligible: Boolean, evidence: () -> Boolean): ByteArray {
+    // Recheck between writes even when a whole long utterance arrives in
+    // one transport packet. Preserve interleaving and the existing AudioTrack.
+    fun slices(input: ByteArray, write: (ByteArray) -> Boolean) {
+        if (width != 2 || channels !in 1..2 || rate !in 8000..192000 || input.size % (2 * channels) != 0) {
+            write(input)
+            return
+        }
+        val size = (rate / 25) * channels * width
+        if (input.size <= size) {
+            write(input)
+            return
+        }
+        var offset = 0
+        while (offset < input.size) {
+            val end = minOf(input.size, offset + size)
+            if (!write(input.copyOfRange(offset, end))) break
+            offset = end
+        }
+    }
+
+    fun mix(input: ByteArray, now: Long, eligible: Boolean, early: Boolean = false, evidence: () -> Boolean): ByteArray {
         if (width != 2 || rate !in 8000..192000 || channels !in 1..2 || input.size % (channels * 2) != 0) return input
         if (!eligible) {
             gain = 1f
@@ -22,7 +42,8 @@ internal class ReplyOverlap(private val rate: Int, private val width: Int, priva
             return input
         }
         if (first < 0L) first = now
-        if (now - first >= 1100L && now >= nextCheck) {
+        val earliest = if (early) 320L else 1100L
+        if (now - first >= earliest && now >= nextCheck) {
             val strong = evidence()
             if (strong && armed) {
                 restoreAt = now + 520L

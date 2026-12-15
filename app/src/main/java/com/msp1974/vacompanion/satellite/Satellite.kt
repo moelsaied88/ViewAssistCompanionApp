@@ -12,6 +12,7 @@ import android.os.SystemClock
 import androidx.media3.common.Player
 import androidx.core.net.toUri
 import com.msp1974.vacompanion.audio.AudioDSP
+import com.msp1974.vacompanion.audio.ReplyEvidence
 import com.msp1974.vacompanion.audio.AudioOutputRouter
 import com.msp1974.vacompanion.audio.DetectionBuffer
 import com.msp1974.vacompanion.audio.LocalWakeDuck
@@ -140,6 +141,17 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     // subscribe to it; it is open only while at least one of them is.
     private val microphone = MicrophoneAudioStream(context, deviceManager, scope) {
         audioPipeline?.isListening == true
+    }.apply { replyTurn = { activeReplyId() } }
+
+    private fun activeReplyId(): Long? {
+        val current = audioPipeline ?: return null
+        if (current.pipelineStage != PipelineStage.STREAMING_TTS ||
+            (current.pipelineStartMode != PipelineStartMode.WAKE_WORD_DETECTED &&
+                current.pipelineStartMode != PipelineStartMode.CONTINUE_CONVERSATION) ||
+            !config.bargeIn || config.isMuted || !config.echoCancellation ||
+            config.wakeLevelCalibration.isActive || mediaManager.alarmPlayer.isSounding() ||
+            !mediaManager.voicePlayer.isPlaying()) return null
+        return current.pipelineId
     }
 
     // The last moments of audio, kept while the wake word engine listens, so the wake word itself
@@ -491,6 +503,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 }
 
                 override suspend fun onWakeWordDetected(detection: WakeWordEngineProvider.WakeWordDetection) {
+                    if (detection.replyTurn != null && verifiedReplyId() != detection.replyTurn) return
                     Timber.d("Wake word detected: $detection")
                     if (config.bargeIn && isSpeakingReply()) {
                         bargeIn(detection)
@@ -509,6 +522,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     val lift = WakePreview.clarity(microphone.level.wakeLevels(), microphone.outputLevel.wakeLevels())
                     scope.launch { answerNearMiss(broadcast, detection, levelDb, lift) }
                 }
+
+                override fun verifiedReplyId(): Long? =
+                    if (config.sendWakeWordAudio && preRoll.isRunning && !arbitratingWakeWord &&
+                        clientId.isNotEmpty()) activeReplyId() else null
 
                 override fun canVerifyPlayback(): Boolean =
                     config.sendWakeWordAudio && preRoll.isRunning && closeTalkAllowed()
@@ -967,6 +984,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             preRoll.setMuted(muted)
             microphone.level.reset()
             microphone.outputLevel.reset()
+            microphone.replyEvidence.reset()
         }.onFailure { e ->
             Timber.e(e, "Error setting wake word engine muted=$muted")
         }
@@ -1012,11 +1030,15 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             // newer one's kept audio and state alone.
             private val superseded get() = audioPipeline.let { it != null && it !== this }
 
+            override fun earlyReplyEvidence(): Boolean =
+                this@Satellite.microphone.replyEvidence.state(pipelineId, SystemClock.elapsedRealtime()) == ReplyEvidence.Kind.INDEPENDENT
+
             override fun nearbyDuringReply(): Boolean {
                 if (superseded || this@Satellite.audioPipeline !== this ||
                     mediaManager.alarmPlayer.isSounding() || !mediaManager.voicePlayer.isPlaying()) return false
                 val mic = this@Satellite.microphone
-                return ReplyOverlap.nearby(mic.level.onsetLevels(), mic.outputLevel.onsetLevels())
+                return mic.replyEvidence.state(pipelineId, SystemClock.elapsedRealtime()) != ReplyEvidence.Kind.SELF &&
+                    ReplyOverlap.nearby(mic.level.onsetLevels(), mic.outputLevel.onsetLevels())
             }
 
             override fun onStateChange(state: PipelineStage) {

@@ -146,6 +146,7 @@ abstract class SatelliteAudioPipeline(
     private var replyBytesPerMs = 0
     private var overlap: ReplyOverlap? = null
     protected open fun nearbyDuringReply(): Boolean = false
+    protected open fun earlyReplyEvidence(): Boolean = false
     private var replyPeak = 0
     // Whether this reply is shown and not spoken (do not disturb); decided once, as it arrives.
     @Volatile private var replySilent: Boolean? = null
@@ -503,10 +504,23 @@ abstract class SatelliteAudioPipeline(
             try {
                 // Timed as the audio is handed over; logged after, so the log does not delay it.
                 val firstAudio = replyTiming.onAudioWritten()
-                val pcm = overlap?.mix(event.payload, android.os.SystemClock.elapsedRealtime(),
-                    config.bargeIn && config.echoCancellation && !config.isMuted, ::nearbyDuringReply)
-                    ?: event.payload
-                mediaManager.voicePlayer.writeData(pcm)
+                val dip = overlap
+                if (dip == null || !config.bargeIn || !config.echoCancellation || config.isMuted) {
+                    dip?.mix(event.payload, 0L, false) { false }
+                    mediaManager.voicePlayer.writeData(event.payload)
+                } else {
+                    dip.slices(event.payload) { block ->
+                        if (pipelineStage != PipelineStage.STREAMING_TTS || !mediaManager.voicePlayer.isReady()) {
+                            false
+                        } else {
+                            val pcm = dip.mix(block, android.os.SystemClock.elapsedRealtime(),
+                                config.bargeIn && config.echoCancellation && !config.isMuted,
+                                earlyReplyEvidence(), ::nearbyDuringReply)
+                            mediaManager.voicePlayer.writeData(pcm)
+                            true
+                        }
+                    }
+                }
                 firstAudio?.let { Timber.i(it) }
                 replyBytes += event.payload.size
                 // Only until it is clearly not silent; no need to look at every sample after that.

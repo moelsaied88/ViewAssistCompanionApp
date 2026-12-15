@@ -3,6 +3,7 @@ package com.msp1974.vacompanion.satellite
 import android.Manifest
 import android.content.Context
 import com.msp1974.vacompanion.audio.AudioThreads
+import com.msp1974.vacompanion.audio.ReplyEvidence
 import com.msp1974.vacompanion.audio.MicLevelMonitor
 import com.msp1974.vacompanion.audio.MicrophoneAudioStream
 import com.msp1974.vacompanion.broadcasts.BroadcastSender
@@ -50,6 +51,7 @@ interface IWakeWordHandler {
     // count as the wake word right now. False while muted, responding or already deciding.
     fun closeTalkAllowed(): Boolean = false
     fun canVerifyPlayback(): Boolean = false
+    fun verifiedReplyId(): Long? = null
 
     suspend fun onStopWordDetected(detection: WakeWordEngineProvider.WakeWordDetection)
 
@@ -210,6 +212,7 @@ abstract class SatelliteWakeWorkHandler(
 
         if (com.msp1974.vacompanion.BuildConfig.TEST_BUILD) {
             Timber.i("Jarvis playback monitor ready (music echo and paired verification)")
+            Timber.i("Jarvis reply monitor ready (voice reference and paired interruption)")
         }
         //sendDiagnostics(0f, 0f)
         // The models run upstream of the collect below, so flowOn puts them on the audio-priority thread.
@@ -231,8 +234,23 @@ abstract class SatelliteWakeWorkHandler(
                             val verifyPlayback = margin == null && playback && config.wakeWordEngine == "livekit" &&
                                 PlaybackWake.eligible(it.detection.score, threshold) && !config.wakeLevelCalibration.isActive &&
                                 canVerifyPlayback() && PlaybackWake.foreground(microphone.level.wakeLevels(), microphone.outputLevel.wakeLevels())
-                            val direct = it.detection.detected && it.detection.score >= threshold
-                            val pair = if (!direct && !verifyPlayback &&
+                            val replyId = if (margin != null && config.wakeWordEngine == "livekit") {
+                                microphone.replyTurn()
+                            } else null
+                            val kind = replyId?.let { id ->
+                                microphone.replyEvidence.state(id, android.os.SystemClock.elapsedRealtime())
+                            } ?: ReplyEvidence.Kind.UNKNOWN
+                            val self = ReplyWake.rejectEcho(kind, it.detection)
+                            val direct = !self && it.detection.detected && it.detection.score >= threshold
+                            val interruption = if (!direct && !self && replyId != null &&
+                                (it.detection.companionScore != null || it.detection.adaptiveScore != null) &&
+                                config.lookToTalkActiveThreshold == null && verifiedReplyId() == replyId) {
+                                ReplyWake.recover(it.detection, kind, threshold, margin,
+                                    microphone.level.wakeLevels(), microphone.outputLevel.wakeLevels(),
+                                    microphone.outputLevel.clippedFraction(1440L),
+                                    System.currentTimeMillis() - it.detection.timestamp, replyId)
+                            } else null
+                            val pair = interruption ?: if (!direct && !verifyPlayback &&
                                 (it.detection.companionScore != null || it.detection.overlapScore != null ||
                                     it.detection.adaptiveScore != null ||
                                     (playback && it.detection.musicScore != null)) &&
@@ -261,7 +279,11 @@ abstract class SatelliteWakeWorkHandler(
                                 val now = System.currentTimeMillis()
                                 if (now - lastBoostLogMs >= BARGE_IN_LOG_INTERVAL_MS) {
                                     lastBoostLogMs = now
-                                    val verdict = if (detected) "detected" else "under the threshold"
+                                    val verdict = when {
+                                        self -> "speaker echo"
+                                        detected -> "detected"
+                                        else -> "under the threshold"
+                                    }
                                     Timber.i("BargeIn: wake word score %.2f during reply, threshold %.2f (margin %.2f), %s".format(
                                         it.detection.score, threshold, margin, verdict))
                                 }
@@ -313,7 +335,8 @@ abstract class SatelliteWakeWorkHandler(
                                         detectionCooldowns[it.detection.wakeWordId] = now
                                     } else {
                                         Timber.i("Wake word detected: ${it.detection.wakeWord} (mic level $levelText)")
-                                        if (accepted.verifyOverlap) Timber.i("Jarvis overlap candidate, requesting wake verification")
+                                        if (accepted.replyTurn != null) Timber.i("Jarvis paired interruption, requesting wake verification")
+                                        else if (accepted.verifyOverlap) Timber.i("Jarvis overlap candidate, requesting wake verification")
                                         else if (verifyPair) Timber.i("Jarvis companion agreed, requesting wake verification")
                                         wakeWordDetected(accepted)
                                         detectionCooldowns[it.detection.wakeWordId] = now

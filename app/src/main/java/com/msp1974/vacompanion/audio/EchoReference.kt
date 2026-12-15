@@ -195,6 +195,23 @@ class EchoReference internal constructor(private val nanoClock: () -> Long) {
             nextSlot++
         }
 
+        /** Read a bounded, timestamped window of this player only. Missing slots
+         * are silent. Never advance the main canceller's cursor or change its mix. */
+        internal fun copyWindow(out: ShortArray, captureEndNanos: Long, leadFrames: Int) {
+            require(out.size % FRAME_SAMPLES == 0)
+            val last = Math.floorDiv(captureEndNanos - FRAME_NANOS / 2, FRAME_NANOS) + leadFrames
+            val size = out.size / FRAME_SAMPLES
+            synchronized(this@EchoReference) {
+                for (f in 0 until size) {
+                    val slot = last - size + 1 + f
+                    val index = Math.floorMod(slot, RING_FRAMES)
+                    val at = f * FRAME_SAMPLES
+                    if (tags[index] == slot) slots[index].copyInto(out, at)
+                    else out.fill(0, at, at + FRAME_SAMPLES)
+                }
+            }
+        }
+
         /** Adds this source's frame for [slot], if it has one, to [mix]; true if it had one. */
         internal fun addTo(mix: IntArray, slot: Long): Boolean {
             val i = Math.floorMod(slot, RING_FRAMES)
