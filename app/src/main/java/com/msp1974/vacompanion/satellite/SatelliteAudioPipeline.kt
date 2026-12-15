@@ -179,15 +179,15 @@ abstract class SatelliteAudioPipeline(
     val silentReplyReadMs: Long
         get() = if (replySilent == true) SilentReply.readingMs(replyText) else 0L
 
-    var stageStartTime: Long = System.currentTimeMillis()
+    @Volatile var stageStartTime: Long = System.currentTimeMillis()
     var pipelineStartMode: PipelineStartMode = PipelineStartMode.WAKE_WORD_DETECTED
-    var pipelineStage = PipelineStage.INIT
+    @Volatile var pipelineStage = PipelineStage.INIT
         set(value) {
             // Only allow increasing statuses
             if (value.ordinal > pipelineStage.ordinal) {
                 field = value
                 stageStartTime = System.currentTimeMillis()
-                updateMicSubscription(value)
+                if (value != PipelineStage.STARTED) updateMicSubscription(value)
                 onStateChange(value)
             }
         }
@@ -195,13 +195,21 @@ abstract class SatelliteAudioPipeline(
     val isListening
         get() = pipelineStage == PipelineStage.LISTENING || pipelineStage == PipelineStage.VOICE_STARTED
 
-    // Stages only ever increase, so the microphone is subscribed to once on entering LISTENING
-    // and released for good as soon as the pipeline moves past VOICE_STARTED (or ends).
+    private val delivery = WakeDelivery(wakeWordAudioMs, config.sampleRate)
+
+    // RUN_PIPELINE opens HA's queue. HA may wait for a verification verdict
+    // before TRANSCRIBE. Both callbacks may race, so subscribe only once.
+    @Synchronized
     private fun updateMicSubscription(stage: PipelineStage) {
-        if (stage == PipelineStage.LISTENING && micJob == null) {
+        if (stage == PipelineStage.LISTENING) delivery.transcribe()
+        if (stage == PipelineStage.STARTED && pipelineStage != PipelineStage.STARTED) return
+        if ((stage == PipelineStage.LISTENING || stage == PipelineStage.STARTED) &&
+            micJob == null && !stoppedEarly && !pipelineRunning.isCompleted) {
             Timber.d("Pipeline [$pipelineId] subscribing to microphone")
             micJob = scope.launch(Dispatchers.Default) {
-                microphone.collect { frame ->
+                delivery.forward(microphone) { frame ->
+                    if (stoppedEarly || pipelineRunning.isCompleted ||
+                        pipelineStage.ordinal > PipelineStage.VOICE_STARTED.ordinal) return@forward
                     sendMessage(buildAudioPacketMessage(audioDSP.shortArrayToByteBuffer(frame)))
                     if (config.diagnosticsEnabled) {
                         onAudioLevel(audioDSP.audioLevel(audioDSP.normaliseAudioBuffer(frame)))
@@ -226,18 +234,18 @@ abstract class SatelliteAudioPipeline(
 
     fun watchDogTimer() {
         scope.launch {
-            try {
-                withTimeout(20.seconds) {
-                    while (pipelineStage != PipelineStage.STREAMING_TTS) {
-                        if (hasExceededTimeInStage()) {
-                            stop(PipelineEndReason.TIMED_OUT)
-                            break
-                        }
-                        delay(200.milliseconds)
-                    }
+            val start = android.os.SystemClock.elapsedRealtime()
+            while (!pipelineRunning.isCompleted && pipelineStage.ordinal < PipelineStage.STREAMING_TTS.ordinal) {
+                val elapsed = android.os.SystemClock.elapsedRealtime() - start
+                val expired = elapsed >= 20_000 && !replyGrace(
+                    elapsed, pipelineStage in PipelineStage.AWAITING_RESPONSE..PipelineStage.STARTING_TTS,
+                    System.currentTimeMillis() - stageStartTime
+                )
+                if (expired || hasExceededTimeInStage()) {
+                    stop(PipelineEndReason.TIMED_OUT)
+                    break
                 }
-            } catch (_: Exception) {
-                stop(PipelineEndReason.TIMED_OUT)
+                delay(if (elapsed < 20_000) minOf(200L, 20_000L - elapsed) else 200L)
             }
         }
     }
@@ -271,6 +279,7 @@ abstract class SatelliteAudioPipeline(
                     PipelineStartMode.WAKE_WORD_DETECTED -> {
                         sendMessage(buildDetectionMessage())
                         sendMessage(buildRunPipelineMessage(pipelineStartMode))
+                        if (wakeWordAudioMs > 0) updateMicSubscription(PipelineStage.STARTED)
                     }
                     PipelineStartMode.CONTINUE_CONVERSATION -> {
                         sendMessage(buildRunPipelineMessage(pipelineStartMode))
