@@ -5,6 +5,8 @@ import com.msp1974.vacompanion.BuildConfig
 import com.msp1974.vacompanion.wakeword.WakeWordEngineModel
 import kotlinx.coroutines.coroutineScope
 import com.msp1974.vacompanion.audio.AudioDSP
+import com.msp1974.vacompanion.audio.MicReport
+import com.msp1974.vacompanion.audio.PlaybackWindow
 import com.msp1974.vacompanion.device.DeviceManager
 import com.msp1974.vacompanion.settings.APPConfig
 import com.msp1974.vacompanion.wakeword.WakeWordEngineProvider
@@ -82,6 +84,8 @@ class LiveKitWakeWordEngine(
         else flow {
             coroutineScope {
                 val wakeWords = activeWakeWords
+                val playbackWindow = if (BuildConfig.TEST_BUILD &&
+                    wakeWords.singleOrNull() == "hey_jarvis") PlaybackWindow() else null
                 // Audio heard before a mute says nothing about what comes after it.
                 reset()
                 val second = if (BuildConfig.TEST_BUILD && config.sendWakeWordAudio &&
@@ -107,6 +111,12 @@ class LiveKitWakeWordEngine(
                         for (detection in processAudio(frame, frameTimestamp)) {
                             val lastScore = lastScores[detection.wakeWordId] ?: 0f
                             val paired = second?.submit(frame, detection.score, detection.detected)
+                            // Count every model step, including scores below the event filter.
+                            playbackWindow?.observe(
+                                frame, android.os.SystemClock.elapsedRealtime(),
+                                !isMuted() && MicReport.playbackEnabled(config),
+                                primary = detection.score, matched = paired != null,
+                            )?.let { android.util.Log.i("JarvisPlayback", "detector $it") }
                             if (paired != null || detection.score > 0.1f || lastScore > 0.1f) {
                                 if (detection.wakeWordId in wakeWords) {
                                     emit(AudioResult.WakeDetected(

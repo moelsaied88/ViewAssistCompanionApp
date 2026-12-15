@@ -34,6 +34,7 @@ class MicrophoneInput (
 ) : AutoCloseable {
 
     private val gate = MicGate()
+    private val playbackWindow = if (BuildConfig.TEST_BUILD) PlaybackWindow() else null
 
     init { suppressor.resetGain() }
 
@@ -253,6 +254,12 @@ class MicrophoneInput (
             }
             level?.update(frame, sampleRateInHz)
             if (BuildConfig.TEST_BUILD) MicReport.level(frame, sampleRateInHz, combiner)
+            if (level != null && applyEnhancement) {
+                playbackWindow?.observe(
+                    frame, android.os.SystemClock.elapsedRealtime(), MicReport.playbackEnabled(config),
+                    sourceId = System.identityHashCode(audioRecord),
+                )?.let { android.util.Log.i("JarvisPlayback", "raw $it") }
+            }
             if (applyEnhancement) {
                 // Every frame goes through WebRTC, even one the gate will silence: the echo
                 // canceller takes one reference frame per capture frame, and skipping capture

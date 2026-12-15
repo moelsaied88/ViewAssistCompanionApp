@@ -21,6 +21,11 @@ import kotlin.math.sqrt
  * Every line starts with "MicReport" so it can be filtered.
  */
 object MicReport {
+    internal fun playbackEnabled(config: com.msp1974.vacompanion.settings.APPConfig): Boolean =
+        !config.isMuted && (config.sendspinPlaying ||
+            com.msp1974.vacompanion.players.MusicPlayerService.sInstance?.playingNow == true) &&
+            config.wakeMicLevelReport
+
     private const val TAG = "MicReport"
 
     private val sources = listOf(
