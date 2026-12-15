@@ -75,6 +75,22 @@ class ReplyInterruptionTest {
         assertEquals(Kind.SELF, probe.state(4, 1120))
     }
 
+    @Test fun alternatingSpeechProtectsDirectWakesButNotWeakCandidates() {
+        val echo = voice.copyOfRange(700, 1980)
+        probe.observe(1, 12, 0, echo, voice)
+        probe.observe(1, 12, 80, mic, voice)
+        probe.observe(1, 12, 160, echo, voice)
+        assertEquals(Kind.SELF, probe.state(1, 160))
+        probe.observe(1, 12, 240, mic, voice)
+        assertEquals(Kind.UNKNOWN, probe.state(1, 240))
+        assertNull(recover(k = probe.state(1, 240)))
+        probe.observe(2, 12, 320, mic, voice)
+        probe.observe(2, 12, 400, ShortArray(1280), voice)
+        probe.observe(2, 12, 480, mic, voice)
+        probe.observe(2, 12, 560, echo, voice)
+        assertEquals(Kind.SELF, probe.state(2, 560))
+    }
+
     @Test fun singleSpikeCannotClaimAnIndependentSpeaker() {
         repeat(5) { probe.observe(2, 1, it * 80L, ShortArray(1280), voice) }
         probe.observe(2, 1, 400, mic, voice)

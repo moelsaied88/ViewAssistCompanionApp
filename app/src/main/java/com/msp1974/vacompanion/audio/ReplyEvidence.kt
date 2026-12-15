@@ -18,7 +18,7 @@ internal class ReplyEvidence {
     private var echoAt = -1L
     private var localAt = -1L
     private var mixedAt = -1L
-    private var mixedBlocks = 0
+    private var mixedBlockAt = -1L
     private var first = -1L
 
     @Synchronized fun reset() {
@@ -30,7 +30,7 @@ internal class ReplyEvidence {
         echoAt = -1
         localAt = -1
         mixedAt = -1
-        mixedBlocks = 0
+        mixedBlockAt = -1L
     }
 
     @Synchronized fun state(id: Long, now: Long): Kind {
@@ -69,15 +69,19 @@ internal class ReplyEvidence {
             source = route
             last = now
             if (corr == null) {
-                mixedBlocks = 0
+                mixedBlockAt = -1L
                 localBlocks = 0
                 echoBlocks = 0
                 localAt = -1
                 // Retain strong echo evidence for a short trailing silence.
                 return
             }
-            mixedBlocks = if (corr < 0.58 && energy >= BLOCK * 65536.0) mixedBlocks + 1 else 0
-            if (mixedBlocks >= 2) mixedAt = now
+            // A strong syllable of the reply can mask one 80 ms frame of
+            // the caller. Two mixed blocks in three protect a direct wake.
+            if (corr < 0.58 && energy >= BLOCK * 65536.0) {
+                if (mixedBlockAt >= 0 && now - mixedBlockAt <= 180L) mixedAt = now
+                mixedBlockAt = now
+            }
             echoBlocks = if (corr >= 0.69) echoBlocks + 1 else 0
             localBlocks = if (corr <= 0.26 && energy >= BLOCK * 65536.0) localBlocks + 1 else 0
             if (corr >= 0.87 || echoBlocks >= 2) {
