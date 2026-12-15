@@ -208,6 +208,9 @@ abstract class SatelliteWakeWorkHandler(
             return
         }
 
+        if (com.msp1974.vacompanion.BuildConfig.TEST_BUILD) {
+            Timber.i("Jarvis playback monitor ready (music echo and paired verification)")
+        }
         //sendDiagnostics(0f, 0f)
         // The models run upstream of the collect below, so flowOn puts them on the audio-priority thread.
         val flow = engine?.start()?.flowOn(AudioThreads.inference) ?: return
@@ -231,7 +234,8 @@ abstract class SatelliteWakeWorkHandler(
                             val direct = it.detection.detected && it.detection.score >= threshold
                             val pair = if (!direct && !verifyPlayback &&
                                 (it.detection.companionScore != null || it.detection.overlapScore != null ||
-                                    it.detection.adaptiveScore != null) &&
+                                    it.detection.adaptiveScore != null ||
+                                    (playback && it.detection.musicScore != null)) &&
                                 margin == null && config.wakeWordEngine == "livekit" &&
                                 !config.wakeLevelCalibration.isActive && canVerifyPlayback()) {
                                 val raw = microphone.level.wakeLevels()
@@ -240,6 +244,14 @@ abstract class SatelliteWakeWorkHandler(
                                     ?: if (config.lookToTalkActiveThreshold == null) {
                                         PlaybackWake.recoverOverlap(it.detection, config.wakeWordThreshold, raw, clean)
                                             ?: PlaybackWake.recoverAdaptive(it.detection, threshold, raw, clean, playback)
+                                            ?: if (playback && config.echoCancellation && it.detection.musicScore != null &&
+                                                System.currentTimeMillis() - it.detection.timestamp in 0L..240L) {
+                                                PlaybackWake.recoverMusic(it.detection, threshold, raw, clean, playback,
+                                                    microphone.musicEcho.recentForeground(android.os.SystemClock.elapsedRealtime()),
+                                                    microphone.outputLevel.clippedFraction(1440L))?.also {
+                                                        Timber.i("Jarvis music candidate supported by playback comparison")
+                                                    }
+                                            } else null
                                     } else null
                             } else null
                             val verifyPair = pair != null

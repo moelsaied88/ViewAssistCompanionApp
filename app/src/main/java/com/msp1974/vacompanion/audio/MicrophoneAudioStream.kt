@@ -48,6 +48,7 @@ class MicrophoneAudioStream(
 
     /** How loud what the microphone hands on has been lately: after WebRTC and the mic gain setting. */
     val outputLevel = MicLevelMonitor()
+    internal val musicEcho = MusicEcho()
 
     /** Turns the microphone right down while a sound the device plays itself (the wake sound) is heard. */
     val suppressor = MicSuppressor()
@@ -83,7 +84,9 @@ class MicrophoneAudioStream(
         }
         level.reset()
         outputLevel.reset()
+        musicEcho.reset()
         val microphone = MicrophoneInput(context, deviceManager, suppressor, level, outputLevel)
+        if (BuildConfig.TEST_BUILD) microphone.musicEcho = musicEcho
         try {
             withContext(Dispatchers.IO) { microphone.start() }
             Timber.d("Microphone opened")
@@ -98,6 +101,7 @@ class MicrophoneAudioStream(
             withContext(NonCancellable + Dispatchers.IO) {
                 Timber.d("Microphone closing")
                 microphone.close()
+                musicEcho.reset()
                 Timber.d("Microphone closed")
             }
         }

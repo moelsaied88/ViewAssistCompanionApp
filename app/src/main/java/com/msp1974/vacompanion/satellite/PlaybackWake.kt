@@ -102,6 +102,34 @@ object PlaybackWake {
         return event.copy(score = maxOf(primary, event.score), verifyPair = true, verifyOverlap = true)
     }
 
+    /**
+     * Last resort only while this device plays music. The new independent
+     * sound must survive AEC, be audible before gain and match BOTH models.
+     * Always retain the real LiveKit score, room vote and server verification.
+     */
+    fun recoverMusic(
+        event: WakeWordDetection, threshold: Float, raw: WakeLevels, clean: WakeLevels,
+        playing: Boolean, independentRise: Boolean, clipped: Float?,
+    ): WakeWordDetection? {
+        if (!playing || !independentRise || event.detected || event.wakeWordId != "hey_jarvis" ||
+            threshold !in 0.70f..0.90f || event.score !in 0f..1f || event.score >= threshold ||
+            (clipped ?: return null) !in 0f..0.005f) return null
+        val primary = event.musicScore ?: return null
+        if (primary !in 0.30f..1f || primary >= threshold ||
+            (raw.speech ?: return null) !in -38f..0f || (clean.speech ?: return null) !in -32f..0f ||
+            (raw.ambient ?: return null) !in -65f..0f || (clean.ambient ?: return null) !in -75f..0f) return null
+        val rawRise = raw.rise ?: return null
+        val cleanRise = clean.rise ?: return null
+        val minimum = when {
+            rawRise >= 4f && cleanRise >= 14f -> 0.30f
+            rawRise >= 3f && cleanRise >= 11f -> 0.38f
+            rawRise >= 2f && cleanRise >= 9f -> 0.50f
+            else -> return null
+        }
+        if (primary < minimum) return null
+        return event.copy(score = maxOf(primary, event.score), verifyPair = true, verifyOverlap = true)
+    }
+
     // Only the Portal hearing a strong foreground candidate may dip its
     // own music before the result. Group ducking remains winner-only.
     fun earlyDuck(event: WakeWordDetection, raw: WakeLevels, processed: WakeLevels): Boolean {

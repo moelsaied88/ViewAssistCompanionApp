@@ -34,6 +34,8 @@ class MicrophoneInput (
 ) : AutoCloseable {
 
     private val gate = MicGate()
+    internal var musicEcho: MusicEcho? = null
+    private val playbackWindow = if (BuildConfig.TEST_BUILD) PlaybackWindow() else null
 
     init { suppressor.resetGain() }
 
@@ -238,7 +240,10 @@ class MicrophoneInput (
         val (audioRecord, combiner) = synchronized(audioRecordLock) { this.audioRecord to this.combiner }
         // One processor for the whole read, even if the setting swaps it meanwhile.
         val webRtc = this.webRtc
-        if (audioRecord == null) return ShortArray(0)
+        if (audioRecord == null) {
+            musicEcho?.reset()
+            return ShortArray(0)
+        }
         // Recording both microphones: twice the samples (interleaved), combined back to bufferSize
         // mono samples, so every frame from here on is exactly what a 1-channel read gives.
         val audioBuffer = ShortArray(if (combiner != null) bufferSize * 2 else bufferSize)
@@ -253,6 +258,12 @@ class MicrophoneInput (
             }
             level?.update(frame, sampleRateInHz)
             if (BuildConfig.TEST_BUILD) MicReport.level(frame, sampleRateInHz, combiner)
+            if (level != null && applyEnhancement) {
+                playbackWindow?.observe(
+                    frame, android.os.SystemClock.elapsedRealtime(), MicReport.playbackEnabled(config),
+                    sourceId = System.identityHashCode(audioRecord),
+                )?.let { android.util.Log.i("JarvisPlayback", "raw $it") }
+            }
             if (applyEnhancement) {
                 // Every frame goes through WebRTC, even one the gate will silence: the echo
                 // canceller takes one reference frame per capture frame, and skipping capture
@@ -262,6 +273,7 @@ class MicrophoneInput (
                 if (!gate.isOpen(frame, config.micMinLevel)) {
                     // Keep elapsed audio time in both histories. A closed gate must not
                     // make an old conversation look like present background noise.
+                    musicEcho?.reset()
                     return ShortArray(frame.size).also { silence ->
                         outputLevel?.update(silence, sampleRateInHz)
                     }
@@ -270,13 +282,28 @@ class MicrophoneInput (
                 // raises or lowers that, unless the microphone is being turned right down.
                 val micGainDb = config.micGain.toFloat().coerceIn(-MIC_GAIN_LIMIT_DB, MIC_GAIN_LIMIT_DB)
                 val suppressed = suppressor.isSuppressed
+                musicEcho?.let { guard ->
+                    if (webRtc == null || suppressed || !config.echoCancellation || config.isMuted ||
+                        config.wakeLevelCalibration.isActive || (!config.sendspinPlaying &&
+                            com.msp1974.vacompanion.players.MusicPlayerService.sInstance?.playingNow != true)) {
+                        guard.reset()
+                    } else {
+                        val report = webRtc.filterMusic(processed, guard, android.os.SystemClock.elapsedRealtime(),
+                            System.identityHashCode(audioRecord))
+                        if (report != null && config.wakeMicLevelReport) {
+                            android.util.Log.i("JarvisPlayback", "echo $report")
+                        }
+                    }
+                }
                 return suppressor.applyTo(processed, micGainDb).also {
                     webRtc?.noteOutput(it)
                     outputLevel?.update(if (suppressed) ShortArray(it.size) else it, sampleRateInHz)
                 }
             }
+            musicEcho?.reset()
             return frame
         }
+        musicEcho?.reset()
         return ShortArray(0)
     }
 

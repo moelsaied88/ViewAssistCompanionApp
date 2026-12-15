@@ -48,6 +48,19 @@ class WebRtcMicProcessor(
     // Reference frames for the capture frames being processed, reused between calls.
     private var reference = ShortArray(0)
     private var renderFailed = false
+    private var referenceValid = false
+
+    // Called by the same capture thread immediately after process(), before
+    // applying user gain. Never act on an old reference or partial AEC frame.
+    @Synchronized
+    internal fun filterMusic(out: ShortArray, guard: MusicEcho, now: Long, source: Int): MusicEcho.Report? {
+        if (closed || !referenceValid || !referenceAudible) {
+            guard.reset()
+            return null
+        }
+        referenceValid = false
+        return guard.filter(out, reference, now, source)
+    }
 
     /**
      * Whether the last frames processed had this app's own playback in their reference, that is,
@@ -70,6 +83,7 @@ class WebRtcMicProcessor(
      */
     @Synchronized
     fun process(input: ShortArray, captureEndNanos: Long = System.nanoTime()): ShortArray {
+        referenceValid = false
         if (closed) return input.copyOf()
         val stage = echo?.stage
         // The neural canceller (if on) goes first; what AEC3 sees and is compared with is its output.
@@ -101,6 +115,7 @@ class WebRtcMicProcessor(
             if (echo != null) stats.onFrame(reference, offset, captured, out, offset)
             offset += FRAME_SAMPLES
         }
+        referenceValid = echo != null && !renderFailed && offset == out.size && frames > 0
         if (echo != null && stats.framesSeen >= STATS_FRAMES) {
             stats.report(echo.statistics())?.let { Timber.i("AEC: $it") }
         }

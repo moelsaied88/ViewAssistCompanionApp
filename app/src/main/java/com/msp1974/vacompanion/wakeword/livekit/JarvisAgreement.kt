@@ -21,10 +21,15 @@ internal class JarvisAgreement {
     var adaptiveScore: Float? = null
         private set
 
+    // Only for the reference-checked music path. One isolated spike never counts.
+    var musicScore: Float? = null
+        private set
+
     fun observe(primary: Float, other: Float, detected: Boolean): Float? {
         overlapScore = null
         strongOverlap = false
         adaptiveScore = null
+        musicScore = null
         if (primary !in 0f..1f || other !in 0f..1f) {
             reset()
             return null
@@ -41,6 +46,15 @@ internal class JarvisAgreement {
         if (frames < 25 || other < 0.88f) return null
         val confidence = minOf(other, support.sum() / 3f)
         val recent = previous.maxOrNull() ?: return null
+        if (confidence >= 0.98f && recent >= 0.30f) {
+            for (i in 1 until previous.size) {
+                val a = previous[(frames + i - 1) % previous.size]
+                val b = previous[(frames + i) % previous.size]
+                if (minOf(a, b) >= 0.25f && maxOf(a, b) >= 0.30f) {
+                    musicScore = maxOf(musicScore ?: 0f, a, b)
+                }
+            }
+        }
         if (confidence >= 0.88f && recent >= 0.60f) {
             overlapScore = recent
             strongOverlap = confidence >= 0.98f
@@ -64,6 +78,7 @@ internal class JarvisAgreement {
         overlapScore = null
         strongOverlap = false
         adaptiveScore = null
+        musicScore = null
         previous.fill(0f)
         support.fill(0f)
         frames = 0

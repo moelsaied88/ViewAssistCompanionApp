@@ -25,7 +25,8 @@ abstract class WakeWordEngineProvider {
         val overlapScore: Float? = null,
         val verifyOverlap: Boolean = false,
         val strongOverlap: Boolean = false,
-        val adaptiveScore: Float? = null
+        val adaptiveScore: Float? = null,
+        val musicScore: Float? = null
     )
 
     open fun start(): Flow<AudioResult>? {
