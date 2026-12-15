@@ -63,6 +63,18 @@ class ReplyInterruptionTest {
         assertEquals(Kind.UNKNOWN, probe.state(1, 320))
     }
 
+    @Test fun speakerReturningAfterMixedSpeechCannotVetoADelayedWake() {
+        val echo = voice.copyOfRange(99, 1379)
+        repeat(4) { probe.observe(4, 1, it * 80L, mic, voice) }
+        repeat(10) { probe.observe(4, 1, 320 + it * 80L, echo, voice) }
+        val delayed = probe.state(4, 1040)
+        assertEquals(Kind.UNKNOWN, delayed)
+        assertFalse(ReplyWake.rejectEcho(delayed, hit.copy(detected = true)))
+        assertNull(recover(k = delayed))
+        probe.observe(4, 1, 1120, echo, voice)
+        assertEquals(Kind.SELF, probe.state(4, 1120))
+    }
+
     @Test fun singleSpikeCannotClaimAnIndependentSpeaker() {
         repeat(5) { probe.observe(2, 1, it * 80L, ShortArray(1280), voice) }
         probe.observe(2, 1, 400, mic, voice)

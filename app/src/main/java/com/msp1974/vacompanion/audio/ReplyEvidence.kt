@@ -17,6 +17,8 @@ internal class ReplyEvidence {
     private var localBlocks = 0
     private var echoAt = -1L
     private var localAt = -1L
+    private var mixedAt = -1L
+    private var mixedBlocks = 0
     private var first = -1L
 
     @Synchronized fun reset() {
@@ -27,12 +29,17 @@ internal class ReplyEvidence {
         localBlocks = 0
         echoAt = -1
         localAt = -1
+        mixedAt = -1
+        mixedBlocks = 0
     }
 
     @Synchronized fun state(id: Long, now: Long): Kind {
         if (turn != id || last < 0 || now - last !in 0L..200L) return Kind.UNKNOWN
         return when {
-            echoAt >= 0 && now - echoAt in 0L..480L -> Kind.SELF
+            // The classifier can finish after the speaker dominates again.
+            // Mixed audio preserves direct detections without promoting weak ones.
+            echoAt >= 0 && now - echoAt in 0L..480L ->
+                if (mixedAt >= 0 && now - mixedAt in 0L..800L) Kind.UNKNOWN else Kind.SELF
             localAt >= 0 && now - localAt in 0L..560L -> Kind.INDEPENDENT
             else -> Kind.UNKNOWN
         }
@@ -62,12 +69,15 @@ internal class ReplyEvidence {
             source = route
             last = now
             if (corr == null) {
+                mixedBlocks = 0
                 localBlocks = 0
                 echoBlocks = 0
                 localAt = -1
                 // Retain strong echo evidence for a short trailing silence.
                 return
             }
+            mixedBlocks = if (corr < 0.58 && energy >= BLOCK * 65536.0) mixedBlocks + 1 else 0
+            if (mixedBlocks >= 2) mixedAt = now
             echoBlocks = if (corr >= 0.69) echoBlocks + 1 else 0
             localBlocks = if (corr <= 0.26 && energy >= BLOCK * 65536.0) localBlocks + 1 else 0
             if (corr >= 0.87 || echoBlocks >= 2) {
