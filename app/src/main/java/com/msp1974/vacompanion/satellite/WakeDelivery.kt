@@ -3,11 +3,13 @@ package com.msp1974.vacompanion.satellite
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 
-/** One reader for the winning device's existing DetectionBuffer. Only the declared
- * wake prefix may precede TRANSCRIBE. A refusal cancels the reader at the gate. */
+/** One reader for the winning device's existing DetectionBuffer. The HA Voice Support
+ * 0.3.1 verifier may request up to 300 ms beyond the detection (wake_kaldi.TAIL_MS)
+ * to check a clipped word. This is part of the same stream, and must NOT change
+ * the advertised detection boundary. A refusal cancels the reader at the gate. */
 internal class WakeDelivery(wakeMs: Int, rate: Int) {
     private val command = CompletableDeferred<Unit>()
-    private val prefixSamples = wakeMs.toLong() * rate / 1000
+    private val prefixSamples = if (wakeMs > 0) (wakeMs + 300L) * rate / 1000 else 0L
 
     fun transcribe() { command.complete(Unit) }
 
