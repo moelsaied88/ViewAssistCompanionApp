@@ -53,13 +53,15 @@ class WebRtcMicProcessor(
     // Called by the same capture thread immediately after process(), before
     // applying user gain. Never act on an old reference or partial AEC frame.
     @Synchronized
-    internal fun filterMusic(out: ShortArray, guard: MusicEcho, now: Long, source: Int): MusicEcho.Report? {
+    internal fun filterMusic(
+        out: ShortArray, guard: MusicEcho, now: Long, source: Int, command: Boolean,
+    ): MusicEcho.Report? {
         if (closed || !referenceValid || !referenceAudible) {
             guard.reset()
             return null
         }
         referenceValid = false
-        return guard.filter(out, reference, now, source)
+        return guard.filter(out, reference, now, source, command)
     }
 
     /**

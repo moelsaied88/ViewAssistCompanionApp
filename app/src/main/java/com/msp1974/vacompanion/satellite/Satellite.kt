@@ -118,7 +118,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     private val firebase = FirebaseManager.getInstance(context)
 
     private var wakeWordHandler: SatelliteWakeWorkHandler? = null
-    private var audioPipeline: SatelliteAudioPipeline? = null
+    @Volatile private var audioPipeline: SatelliteAudioPipeline? = null
     private var audioPipelineLastStateChange = System.currentTimeMillis()
 
     // Tells the screen when this device is listening to the user - after the wake word, and for
@@ -138,7 +138,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
     // The only owner of the microphone. The wake word engine and any listening audio pipeline
     // subscribe to it; it is open only while at least one of them is.
-    private val microphone = MicrophoneAudioStream(context, deviceManager, scope)
+    private val microphone = MicrophoneAudioStream(context, deviceManager, scope) {
+        audioPipeline?.isListening == true
+    }
 
     // The last moments of audio, kept while the wake word engine listens, so the wake word itself
     // can be sent to Home Assistant when the setting is on.

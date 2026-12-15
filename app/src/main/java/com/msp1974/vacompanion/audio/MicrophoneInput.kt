@@ -35,6 +35,7 @@ class MicrophoneInput (
 
     private val gate = MicGate()
     internal var musicEcho: MusicEcho? = null
+    internal var listeningForCommand: () -> Boolean = { false }
     private val playbackWindow = if (BuildConfig.TEST_BUILD) PlaybackWindow() else null
 
     init { suppressor.resetGain() }
@@ -289,7 +290,7 @@ class MicrophoneInput (
                         guard.reset()
                     } else {
                         val report = webRtc.filterMusic(processed, guard, android.os.SystemClock.elapsedRealtime(),
-                            System.identityHashCode(audioRecord))
+                            System.identityHashCode(audioRecord), listeningForCommand())
                         if (report != null && config.wakeMicLevelReport) {
                             android.util.Log.i("JarvisPlayback", "echo $report")
                         }

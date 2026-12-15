@@ -61,9 +61,10 @@ internal class MusicEcho {
         speechBlocks = 0
     }
 
-    // 80 ms of post-AEC audio. The caller owns this output and may pass it on in place.
+    // 80 ms of post-AEC audio. Keep both wake models' input and pre-roll
+    // unchanged. Only remove echo while actively listening for a command.
     @Synchronized
-    fun filter(out: ShortArray, speaker: ShortArray, now: Long, source: Int): Report? {
+    fun filter(out: ShortArray, speaker: ShortArray, now: Long, source: Int, command: Boolean): Report? {
         if (out.size != BLOCK || speaker.size < BLOCK || now < 0 || speaker === out) {
             reset()
             return null
@@ -128,7 +129,7 @@ internal class MusicEcho {
         val correlation = abs(dot) / sqrt(power.coerceAtLeast(1.0) * energy)
         val gain = dot / power.coerceAtLeast(1.0)
         val strong = !weak && correlation >= 0.80 && abs(gain) in 0.001..4.0
-        val stable = strong && delay == best && gain * coefficient > 0 &&
+        val stable = command && strong && delay == best && gain * coefficient > 0 &&
             abs(gain - coefficient) <= 0.35 * abs(coefficient)
         if (stable) {
             // Subtract at most half of the correlated component. Never increase
@@ -162,7 +163,10 @@ internal class MusicEcho {
             foregroundAt = now
             speechBlocks++
         }
-        if (correlation >= 0.55) foregroundAt = -1
+        if (command || correlation >= 0.55) {
+            rising = 0
+            foregroundAt = -1
+        }
         levels[blocks % levels.size] = db
         ratios[blocks % ratios.size] = ratio
         blocks++

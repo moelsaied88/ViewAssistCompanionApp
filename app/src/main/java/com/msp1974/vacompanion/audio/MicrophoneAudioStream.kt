@@ -42,6 +42,7 @@ class MicrophoneAudioStream(
     private val context: Context,
     private val deviceManager: DeviceManager,
     scope: CoroutineScope,
+    private val listeningForCommand: () -> Boolean = { false },
 ) {
     /** How loud the microphone has been lately, measured on the raw signal before any processing. */
     val level = MicLevelMonitor()
@@ -86,7 +87,10 @@ class MicrophoneAudioStream(
         outputLevel.reset()
         musicEcho.reset()
         val microphone = MicrophoneInput(context, deviceManager, suppressor, level, outputLevel)
-        if (BuildConfig.TEST_BUILD) microphone.musicEcho = musicEcho
+        if (BuildConfig.TEST_BUILD) {
+            microphone.musicEcho = musicEcho
+            microphone.listeningForCommand = listeningForCommand
+        }
         try {
             withContext(Dispatchers.IO) { microphone.start() }
             Timber.d("Microphone opened")
