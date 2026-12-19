@@ -128,7 +128,8 @@ abstract class SatelliteAudioPipeline(
     private val audioDSP = AudioDSP()
     private var lastRequestTranscript = ""
     private var result: PipelineEndReason = PipelineEndReason.NONE
-    private var shouldContinueConversation = config.continueConversation
+    // Every turn needs a fresh invitation in the handled packet.
+    private var shouldContinueConversation = false
     // Logs how long the spoken reply took to start, and how its audio arrived.
     private val replyTiming = ReplyTiming()
 

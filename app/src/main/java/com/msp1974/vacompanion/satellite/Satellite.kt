@@ -1080,18 +1080,11 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 Timber.i("Pipeline ended.  Restarting: $continueConversation")
                 if (superseded) return
                 cancelDetectionBuffer()
-                // No request from Home Assistant to keep listening: the follow-up window may still
-                // listen a few seconds for a follow-up without the wake word.
-                val followUpSeconds = config.followUpSeconds
-                val openFollowUp = reason == PipelineEndReason.END_OF_PIPELINE && !continueConversation &&
-                    !bargingIn && !config.isMuted &&
-                    FollowUpPolicy.shouldOpen(followUpSeconds, followUpsInChain, replyQualifiesForFollowUp())
                 // A continuing conversation keeps other devices ducked until it really finishes.
                 // This device ducked the others when it won arbitration, so it always unducks them.
                 // So does this device's own wake word duck (LocalWakeDuck), and barge-in, which goes
-                // straight on to a new request, keeps both. The follow-up window keeps them too,
-                // and releases them itself if nobody speaks.
-                if (!(reason == PipelineEndReason.END_OF_PIPELINE && (continueConversation || openFollowUp)) && !bargingIn) {
+                // straight on to a new request, keeps both.
+                if (!(reason == PipelineEndReason.END_OF_PIPELINE && continueConversation) && !bargingIn) {
                     config.eventBroadcaster.notifyEvent(Event(VacaUdpBroadcast.EVENT_PIPELINE_COMPLETED, "", ""))
                     LocalWakeDuck.release(config)
                 }
@@ -1121,7 +1114,6 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                         return
                     } else {
                         audioPipeline = null
-                        if (openFollowUp) openFollowUpWindow(followUpSeconds, this)
                     }
                 } else {
                     audioPipeline = null
