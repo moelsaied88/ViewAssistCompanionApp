@@ -25,6 +25,21 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
     private val result = AtomicReference<Match?>(null)
     private var index = 0L
 
+    // Per subscription. Only submit writes the producer counters. No submit means
+    // no report. Worker counters are single-writer snapshots, not an atomic total.
+    private var lastStats = -1L
+    private var wrong = 0L
+    private var full = 0L
+    private var closed = 0L
+    @Volatile private var closing = false
+    @Volatile private var terminal: String? = null
+    @Volatile private var stale = 0L
+    @Volatile private var paused = 0L
+    @Volatile private var cooldowns = 0L
+    @Volatile private var skipped = 0L
+    @Volatile private var gaps = 0L
+    @Volatile private var inferred = 0L
+
     private val worker = scope.launch(Dispatchers.Default) {
         try {
             MelSpectrogram(assets).use { mel ->
@@ -38,8 +53,10 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            terminal = "failed"
             Timber.w("Jarvis companion unavailable (%s), continuing with LiveKit", e.javaClass.simpleName)
         } catch (e: LinkageError) {
+            terminal = "failed"
             Timber.w("Jarvis companion unavailable, continuing with LiveKit")
         } finally {
             incoming.cancel()
@@ -51,11 +68,32 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
         val tick = ++index
         val now = SystemClock.elapsedRealtime()
         val match = result.getAndSet(null)
-        if (audio.size != 1280 || !incoming.trySend(Frame(tick, now, audio, score, detected)).isSuccess) return null
+        val accepted = if (audio.size != 1280) {
+            wrong++
+            false
+        } else {
+            val sent = incoming.trySend(Frame(tick, now, audio, score, detected))
+            if (sent.isClosed) closed++ else if (sent.isFailure) full++
+            sent.isSuccess
+        }
+        if (lastStats < 0L) lastStats = now
+        if (now - lastStats >= 15000L) {
+            lastStats = now
+            val state = terminal ?: when {
+                closing -> "closed"
+                worker.isCancelled -> "cancelled"
+                worker.isCompleted -> "closed"
+                else -> "active"
+            }
+            Timber.i("Jarvis secondary stats state=$state submitted=$tick wrong=$wrong full=$full closed=$closed " +
+                "stale=$stale paused=$paused cooldowns=$cooldowns skipped=$skipped gaps=$gaps inferred=$inferred")
+        }
+        if (!accepted) return null
         return match?.takeIf { !detected && it.index == tick - 1 && now - it.at in 0L..160L }
     }
 
     fun close() {
+        closing = true
         incoming.cancel()
         worker.cancel()
         result.set(null)
@@ -73,8 +111,19 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
         var contiguous = 0
         var lastReport = -1L
         for (f in incoming) {
-            if (!budget.accepts(f.at) || SystemClock.elapsedRealtime() - f.at > 150L) continue
+            if (!budget.accepts(f.at)) {
+                paused++
+                continue
+            }
+            if (SystemClock.elapsedRealtime() - f.at > 150L) {
+                stale++
+                continue
+            }
             if (last + 1 != f.index || f.at - lastTime > 180L) {
+                if (last >= 0L) {
+                    if (last + 1 != f.index) skipped++
+                    if (f.at - lastTime > 180L) gaps++
+                }
                 agreement.reset()
                 contiguous = 0
                 pcm.fill(0f)
@@ -101,6 +150,7 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
                 lastReport = begin
             }
             val end = SystemClock.elapsedRealtime()
+            inferred++
             when (budget.observe(end, end - begin)) {
                 CompanionBudget.Step.CONTINUE -> {
                     val overlap = agreement.overlapScore
@@ -112,6 +162,7 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
                     }
                 }
                 CompanionBudget.Step.COOL_DOWN -> {
+                    cooldowns++
                     // Drain the channel without running inference. Invalidate feature
                     // history and require 25 contiguous fresh frames on the next run.
                     result.set(null)
@@ -123,6 +174,7 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
                     Timber.i("Jarvis companion cooling down, LiveKit still active")
                 }
                 CompanionBudget.Step.FALL_BACK -> {
+                    terminal = "budget"
                     Timber.w("Jarvis companion exceeded inference budget, continuing with LiveKit")
                     return
                 }
