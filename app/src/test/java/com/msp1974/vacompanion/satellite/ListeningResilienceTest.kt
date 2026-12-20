@@ -16,14 +16,15 @@ class ListeningResilienceTest {
 
     @Test fun budgetPausesThenFallsBackIfStillSlow() {
         val b = CompanionBudget()
-        for ((start, pause) in listOf(0L to 2000L, 3000L to 8000L)) {
+        for ((start, pause) in listOf(0L to 2000L, 3000L to 8000L, 12000L to 300000L)) {
             repeat(4) { assertEquals(Step.CONTINUE, b.observe(start + it*80, 36)) }
             assertEquals(Step.COOL_DOWN, b.observe(start+320, 40))
             assertFalse(b.accepts(start+320+pause-1))
             assertTrue(b.accepts(start+320+pause))
         }
-        repeat(4) { b.observe(12000+it*80L, 50) }
-        assertEquals(Step.FALL_BACK, b.observe(12320, 60))
+        assertEquals(Step.CONTINUE, b.observe(312320, 35))
+        repeat(4) { assertEquals(Step.CONTINUE, b.observe(312400+it*80L, 50)) }
+        assertEquals(Step.FALL_BACK, b.observe(312720, 60))
     }
 
     @Test fun budgetRecoversAfterSustainedHealth() {

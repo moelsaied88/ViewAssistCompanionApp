@@ -7,6 +7,7 @@ internal class CompanionBudget {
     enum class Step { CONTINUE, COOL_DOWN, FALL_BACK }
     private var debt = 0
     private var pauses = 0
+    private var recheckUsed = false
     private var healthy = 0
     private var resumeAt = 0L
 
@@ -25,8 +26,17 @@ internal class CompanionBudget {
         }
         if (debt < 5) return Step.CONTINUE
         debt = 0
-        if (pauses >= 2) return Step.FALL_BACK
-        resumeAt = finishedAt + if (pauses++ == 0) 2_000L else 8_000L
+        // Keep both pauses charged until sustained health. Even after recovery,
+        // allow only one long cooldown per subscription. No timer or restart.
+        val delayMs = when {
+            pauses < 2 -> if (pauses++ == 0) 2_000L else 8_000L
+            recheckUsed -> return Step.FALL_BACK
+            else -> {
+                recheckUsed = true
+                300_000L
+            }
+        }
+        resumeAt = finishedAt + delayMs
         return Step.COOL_DOWN
     }
 }
