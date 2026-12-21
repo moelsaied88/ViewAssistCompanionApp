@@ -124,11 +124,22 @@ abstract class WyomingClientHandler (
         runClient = false
     }
 
+    protected open fun afterPing() {}
+
     private suspend fun pinger() {
         while(runClient) {
             delay(3.seconds)
             val packet = WyomingPacket( WyomingEvent.PING, buildJsonObject { put("text","") })
-            if (runClient)  writeMessage(packet)
+            if (runClient) {
+                writeMessage(packet)
+                try {
+                    afterPing()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Optional diagnostics must never terminate the connection heartbeat.
+                }
+            }
         }
     }
 

@@ -1,6 +1,8 @@
 package com.msp1974.vacompanion.wyoming
 
 import android.content.Context
+import android.os.SystemClock
+import com.msp1974.vacompanion.wakeword.livekit.JarvisSecondaryStatus
 import com.msp1974.vacompanion.utils.Event
 import com.msp1974.vacompanion.utils.EventListener
 import com.msp1974.vacompanion.device.DeviceManager
@@ -24,6 +26,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import timber.log.Timber
 import java.nio.channels.ClosedChannelException
 import java.util.concurrent.Executors
@@ -172,6 +175,17 @@ abstract class WyomingTCPServer(private val context: Context, val deviceManager:
                         }
 
                         val client: WyomingClientHandler = object : WyomingClientHandler(scope, socket) {
+                            private val secondary = JarvisSecondaryStatus.Reporter()
+
+                            override fun afterPing() {
+                                val active = satellite ?: return
+                                if (active.state != SatelliteState.RUNNING || active.clientId != socketId ||
+                                    clients[socketId]?.handler !== this) return
+                                val now = SystemClock.elapsedRealtime()
+                                val sample = secondary.poll(now) ?: return
+                                active.sendStatus(secondaryStatus(sample, now))
+                            }
+
                             override suspend fun onClientDisconnected(clientId: String) {
 
                                 if (clientId in clients) {
@@ -509,5 +523,32 @@ abstract class WyomingTCPServer(private val context: Context, val deviceManager:
         private val IGNORED_LOG_EVENTS = setOf("ping", "pong", "audio-chunk")
         private const val DISCONNECTION_TIMEOUT_MINS = 5
         private const val PAUSE_SATELLITE_TIMEOUT_MINS = 5
+    }
+}
+
+
+// Uses the same process identity as app_build. All other times are elapsedRealtime.
+private fun secondaryStatus(sample: JarvisSecondaryStatus.Snapshot, now: Long) = buildJsonObject {
+    putJsonObject("sensors") {
+        putJsonObject("jarvis_secondary") {
+            put("schema", 1)
+            put("started_at_ms", WyomingCapabilitiesBuilder.processStartedAtMs)
+            put("session", sample.session)
+            put("observed_at_ms", sample.observedAt)
+            put("sent_at_ms", now)
+            put("state", sample.state)
+            put("freshness", sample.freshness)
+            put("submitted", sample.submitted)
+            put("inferred", sample.inferred)
+            put("slow", sample.slow)
+            put("cooldowns", sample.cooldowns)
+            put("exits", sample.exits)
+            put("reason", sample.reason)
+            put("suppressed", sample.suppressed)
+            put("last_inference_at_ms", sample.lastInferenceAt)
+            put("retry_at_ms", sample.retryAt)
+            put("last_slow_at_ms", sample.lastSlowAt)
+            put("recent_max_ms", sample.recentMaxMs)
+        }
     }
 }

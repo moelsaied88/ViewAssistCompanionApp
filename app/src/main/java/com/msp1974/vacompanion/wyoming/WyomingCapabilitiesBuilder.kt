@@ -53,7 +53,7 @@ class WyomingCapabilitiesBuilder @Inject constructor(deviceManager: DeviceManage
         }
     }
 
-    private companion object {
+    internal companion object {
         // Keep this stable across Wyoming reconnects, including wall clock adjustments.
         val processStartedAtMs = System.currentTimeMillis() -
             (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime())

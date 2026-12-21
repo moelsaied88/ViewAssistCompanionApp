@@ -14,30 +14,77 @@ class ListeningResilienceTest {
     private val clean = WakeLevels(-23f, -42f)
     private val steady = WakeLevels(-28f, -29f)
 
-    @Test fun budgetPausesThenFallsBackIfStillSlow() {
-        val b = CompanionBudget()
-        for ((start, pause) in listOf(0L to 2000L, 3000L to 8000L, 12000L to 300000L)) {
-            repeat(4) { assertEquals(Step.CONTINUE, b.observe(start + it*80, 36)) }
-            assertEquals(Step.COOL_DOWN, b.observe(start+320, 40))
-            assertFalse(b.accepts(start+320+pause-1))
-            assertTrue(b.accepts(start+320+pause))
-        }
-        assertEquals(Step.CONTINUE, b.observe(312320, 35))
-        repeat(4) { assertEquals(Step.CONTINUE, b.observe(312400+it*80L, 50)) }
-        assertEquals(Step.FALL_BACK, b.observe(312720, 60))
+    private fun CompanionBudget.expectPause(at: Long, duration: Long) {
+        assertTrue(accepts(at - 400))
+        repeat(4) { assertEquals(Step.CONTINUE, observe(at - 320 + it * 80, 36)) }
+        assertEquals(Step.COOL_DOWN, observe(at, 40))
+        assertEquals(at + duration, resumeAt)
+        assertFalse(accepts(resumeAt - 1))
+        assertTrue(accepts(resumeAt))
     }
 
-    @Test fun budgetRecoversAfterSustainedHealth() {
+    @Test fun sustainedOverloadAlwaysGetsAnotherRetry() {
         val b = CompanionBudget()
-        var t = 0L
-        repeat(3) {
-            repeat(4) { t += 80; b.observe(t, 50) }
-            t += 80
-            assertEquals(Step.COOL_DOWN, b.observe(t, 50))
-            t += 2000
-            assertTrue(b.accepts(t))
-            repeat(750) { t += 80; assertEquals(Step.CONTINUE, b.observe(t, 20)) }
+        repeat(12) {
+            b.expectPause(b.resumeAt + 400, 2_000)
+            b.expectPause(b.resumeAt + 400, 8_000)
+            val third = b.resumeAt + 400
+            b.expectPause(third, 300_000)
+            b.expectPause(b.resumeAt + 400, 1_499_600)
+            assertEquals(third + 1_800_000, b.resumeAt)
         }
+    }
+
+    @Test fun individualPausesExpireAtTenMinutes() {
+        for (age in listOf(599_999L, 600_000L)) {
+            val b = CompanionBudget()
+            b.expectPause(400, 2_000)
+            b.expectPause(3_000, 8_000)
+            b.expectPause(400 + age, if (age < 600_000) 300_000 else 8_000)
+        }
+    }
+
+    @Test fun hourlyBurstsStayIsolatedDespiteASlowFrameEveryFiftySeconds() {
+        val b = CompanionBudget()
+        repeat(24) {
+            val burst = it * 3_600_000L + 400
+            b.expectPause(burst, 2_000)
+            for (t in burst + 2_080..burst + 3_599_600 step 80L) {
+                val elapsed = if ((t - burst) % 50_000 == 0L) 50L else 20L
+                assertEquals(Step.CONTINUE, b.observe(t, elapsed))
+            }
+        }
+    }
+
+    @Test fun healthyResetKeepsThirtyMinuteLimitUntilExactExpiry() {
+        for (offset in listOf(-1L, 0L)) {
+            val b = CompanionBudget()
+            b.expectPause(400, 2_000)
+            b.expectPause(3_000, 8_000)
+            b.expectPause(12_000, 300_000)
+            repeat(750) { assertEquals(Step.CONTINUE, b.observe(312_080L + it * 80, 35)) }
+            b.expectPause(373_000, 2_000)
+            b.expectPause(1_800_000, 2_000)
+            b.expectPause(1_803_000, 8_000)
+            b.expectPause(1_812_000 + offset, if (offset < 0) 8_000 else 300_000)
+        }
+    }
+
+    @Test fun healthyResetRequires750ConsecutiveFastFrames() {
+        for (count in 749..751) {
+            val b = CompanionBudget()
+            b.expectPause(400, 2_000)
+            repeat(count) { assertEquals(Step.CONTINUE, b.observe(2_480L + it * 80, 35)) }
+            b.expectPause(63_000, if (count < 750) 8_000 else 2_000)
+        }
+    }
+
+    @Test fun fastFrameRepaysOnlyOneSlowFrame() {
+        val b = CompanionBudget()
+        repeat(4) { assertEquals(Step.CONTINUE, b.observe(it * 80L, 36)) }
+        assertEquals(Step.CONTINUE, b.observe(320, 35))
+        assertEquals(Step.CONTINUE, b.observe(400, 36))
+        assertEquals(Step.COOL_DOWN, b.observe(480, 36))
     }
 
     @Test fun isolatedSlowFramesDoNotTripBudget() {
