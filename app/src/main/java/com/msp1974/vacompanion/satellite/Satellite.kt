@@ -829,7 +829,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             buffer = (kept ?: when {
                 !spoken || !preRoll.isRunning -> DetectionBuffer(microphone.audio, scope)
                 check -> DetectionBuffer(preRoll, trimQuiet = !playing && !recovered)
-                else -> DetectionBuffer.command(preRoll, System.currentTimeMillis() - detection.timestamp)
+                else -> DetectionBuffer.command(preRoll, System.currentTimeMillis() - detection.timestamp,
+                    observeCaller = config.diagnosticsEnabled && !config.isMuted)
             }).also { detectionBuffer = it }
             if (spoken) Timber.i("Wake buffer checkedMs=%d music=%s recovered=%s",
                 buffer?.preRollMs ?: 0, playing, recovered)
@@ -904,7 +905,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             if (separateWakeUp) Timber.i("Another device answered moments ago, starting as a separate request")
             // The chime and teardown may suspend after the vote.
             if (!WakePreview.mayStream(won, spoken, config.isMuted, clientId.isNotEmpty())) return
-            startAudioPipeline(PipelineStartMode.WAKE_WORD_DETECTED, detection.timestamp, buffer, separateWakeUp = separateWakeUp)
+            startAudioPipeline(PipelineStartMode.WAKE_WORD_DETECTED, detection.timestamp, buffer, separateWakeUp = separateWakeUp, observeSpoken = spoken)
             buffer = null // the pipeline owns it now
         } finally {
             if (preview) listeningIndicator.update(WakePreview.OWNER, false)
@@ -1011,6 +1012,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         followUp: FollowUpWindow? = null,
         // Another device answered someone else moments ago (see SatelliteAudioPipeline.separateWakeUp).
         separateWakeUp: Boolean = false,
+        observeSpoken: Boolean = false,
     ) {
         // Anything else that starts (a wake word, an announcement) closes the follow-up window.
         if (followUp == null) closeFollowUpWindow(replaced = true)
@@ -1020,7 +1022,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             audioPipeline = null
         }
         followUp?.let { followUpFeed = it }
-        val audio = buffer?.frames ?: followUp?.frames ?: microphone.audio
+        val source = buffer?.frames ?: followUp?.frames ?: microphone.audio
+        val audio = if (observeSpoken && buffer != null && config.diagnosticsEnabled && !config.isMuted) {
+            source.observeCaller(buffer.preRollMs, config.sampleRate, buffer.callerWake,
+                enabled = { config.diagnosticsEnabled && !config.isMuted },
+                report = { Timber.i("Caller shadow %s", it) })
+        } else source
         audioPipeline = object: SatelliteAudioPipeline(context, scope, config, eventId, mediaManager, audio, buffer?.preRollMs ?: 0, separateWakeUp) {
             override fun sendMessage(packet: WyomingPacket) {
                 sendSatelliteMessage(clientId, packet.type, packet.data, packet.payload)

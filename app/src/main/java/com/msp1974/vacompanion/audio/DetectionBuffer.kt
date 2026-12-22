@@ -59,6 +59,9 @@ class DetectionBuffer private constructor(capacityFrames: Int) {
     var preRollMs: Int = 0
         private set
 
+    internal var callerWake: CallerWake? = null
+        private set
+
     /** The kept audio, then live audio, until [cancel]. Meant for a single reader. */
     val frames: Flow<ShortArray> = channel.receiveAsFlow()
 
@@ -68,6 +71,7 @@ class DetectionBuffer private constructor(capacityFrames: Int) {
     /** Stops listening and drops whatever has not been read. The reader's flow then ends. */
     fun cancel() {
         cancelled = true
+        callerWake?.invalidate()
         job?.cancel()
         detach?.invoke()
         // Closing ends a reader's flow, but it could still read what was kept first; empty the
@@ -82,10 +86,13 @@ class DetectionBuffer private constructor(capacityFrames: Int) {
          * Only available when the user has enabled pre-roll. This is command audio,
          * not the two-second wake segment that requests server verification.
          */
-        fun command(ring: PreRollRing, delayMs: Long): DetectionBuffer {
+        fun command(ring: PreRollRing, delayMs: Long, observeCaller: Boolean = false): DetectionBuffer {
             val buffer = DetectionBuffer(DEFAULT_CAPACITY_FRAMES)
             val tail = (80 + delayMs.coerceIn(0L, 160L)).toInt()
-            val (_, stop) = ring.tap(buffer.channel, tail * VACAAudioFormat.SAMPLE_RATE_HZ / 1000)
+            // A capped tail shorter than the measured delay cannot bound the wake.
+            if (observeCaller && delayMs in 0L..tail.toLong()) buffer.callerWake = CallerWake()
+            val (_, stop) = ring.tap(buffer.channel, tail * VACAAudioFormat.SAMPLE_RATE_HZ / 1000,
+                callerWake = buffer.callerWake)
             buffer.detach = stop
             return buffer
         }
