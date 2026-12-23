@@ -25,13 +25,10 @@ class ListeningResilienceTest {
 
     @Test fun sustainedOverloadAlwaysGetsAnotherRetry() {
         val b = CompanionBudget()
-        repeat(12) {
-            b.expectPause(b.resumeAt + 400, 2_000)
-            b.expectPause(b.resumeAt + 400, 8_000)
-            val third = b.resumeAt + 400
-            b.expectPause(third, 300_000)
-            b.expectPause(b.resumeAt + 400, 1_499_600)
-            assertEquals(third + 1_800_000, b.resumeAt)
+        b.expectPause(400, 2_000)
+        b.expectPause(b.resumeAt + 400, 8_000)
+        repeat(240) {
+            b.expectPause(b.resumeAt + 400, 30_000)
         }
     }
 
@@ -40,7 +37,7 @@ class ListeningResilienceTest {
             val b = CompanionBudget()
             b.expectPause(400, 2_000)
             b.expectPause(3_000, 8_000)
-            b.expectPause(400 + age, if (age < 600_000) 300_000 else 8_000)
+            b.expectPause(400 + age, if (age < 600_000) 30_000 else 8_000)
         }
     }
 
@@ -56,18 +53,17 @@ class ListeningResilienceTest {
         }
     }
 
-    @Test fun healthyResetKeepsThirtyMinuteLimitUntilExactExpiry() {
-        for (offset in listOf(-1L, 0L)) {
-            val b = CompanionBudget()
-            b.expectPause(400, 2_000)
-            b.expectPause(3_000, 8_000)
-            b.expectPause(12_000, 300_000)
-            repeat(750) { assertEquals(Step.CONTINUE, b.observe(312_080L + it * 80, 35)) }
-            b.expectPause(373_000, 2_000)
-            b.expectPause(1_800_000, 2_000)
-            b.expectPause(1_803_000, 8_000)
-            b.expectPause(1_812_000 + offset, if (offset < 0) 8_000 else 300_000)
-        }
+    @Test fun anotherBurstDoesNotWaitForAnEarlierDeadline() {
+        val b = CompanionBudget()
+        b.expectPause(20_000, 2_000)
+        b.expectPause(530_000, 8_000)
+        b.expectPause(700_000, 8_000)
+        b.expectPause(980_000, 30_000)
+        b.expectPause(1_380_000, 8_000)
+        b.expectPause(1_630_000, 8_000)
+        b.expectPause(1_779_200, 30_000)
+        repeat(750) { b.observe(b.resumeAt + (it + 1) * 80L, 35) }
+        b.expectPause(b.resumeAt + 60_400, 2_000)
     }
 
     @Test fun healthyResetRequires750ConsecutiveFastFrames() {

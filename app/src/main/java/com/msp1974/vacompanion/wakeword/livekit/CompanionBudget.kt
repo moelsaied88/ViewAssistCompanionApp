@@ -8,7 +8,6 @@ internal class CompanionBudget {
     private var debt = 0
     private val pauses = ArrayDeque<Long>(2)
     private var healthy = 0
-    private var nextLongPauseAt = 0L
     var resumeAt = 0L
         private set
 
@@ -20,7 +19,7 @@ internal class CompanionBudget {
             healthy = 0
         } else {
             debt = maxOf(0, debt - 1)
-            if (++healthy >= 750) { // Reset escalation but preserve the long-pause limit.
+            if (++healthy >= 750) {
                 pauses.clear()
                 healthy = 0
             }
@@ -37,13 +36,9 @@ internal class CompanionBudget {
             1 -> finishedAt + 8_000L
             else -> {
                 pauses.removeFirst()
-                if (finishedAt < nextLongPauseAt) {
-                    // Wait for the cap to expire, with at least eight seconds of rest.
-                    maxOf(nextLongPauseAt, finishedAt + 8_000L)
-                } else {
-                    nextLongPauseAt = finishedAt + 1_800_000L
-                    finishedAt + 300_000L
-                }
+                // A deadline from an earlier burst must never extend this rest.
+                // Persistent overload gets another short probe, never a busy retry.
+                finishedAt + 30_000L
             }
         }
         pauses.addLast(finishedAt)

@@ -1,6 +1,7 @@
 package com.msp1974.vacompanion.wakeword.livekit
 
 import android.content.res.AssetManager
+import android.os.Debug
 import android.os.SystemClock
 import com.msp1974.vacompanion.wakeword.models.WakeWordWithId
 import com.msp1974.vacompanion.wakeword.openwakeword.ml.EmbeddingModel
@@ -146,6 +147,7 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
         var last = -1L
         var lastTime = -1L
         val budget = CompanionBudget()
+        val timing = SecondaryTiming()
         var contiguous = 0
         var lastReport = -1L
         for (f in incoming) {
@@ -170,20 +172,24 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
             }
             last = f.index
             lastTime = f.at
+            val cpuStart = Debug.threadCpuTimeNanos()
             val begin = SystemClock.elapsedRealtime()
             pcm.copyInto(pcm, 0, 1280, 1760)
             for (i in f.audio.indices) pcm[480 + i] = f.audio[i].toFloat()
             val bands = mel.computeMelSpectrogram(pcm)
+            val melDone = SystemClock.elapsedRealtime()
             check(bands.size == 8)
             for (i in 0 until 68) for (j in 0 until 32) features[0][i][j][0] = features[0][i+8][j][0]
             for (i in 0 until 8) for (j in 0 until 32) features[0][68+i][j][0] = bands[i][j]
             history[0].copyInto(history[0], 0, 1, 16)
             history[0][15] = embedding.generateEmbeddings(features).single()
+            val embeddingDone = SystemClock.elapsedRealtime()
             val match = agreement.observe(f.score, classifier.predictWakeWord(history), f.detected)
             // Readiness requires actual inference on uninterrupted audio. No levels,
             // speech, or detection scores in this health report.
             contiguous++
-            if (contiguous >= 25 && (lastReport < 0L || begin - lastReport >= 30000L)) {
+            val pulse = contiguous >= 25 && (lastReport < 0L || begin - lastReport >= 30000L)
+            if (pulse) {
                 Timber.i("Jarvis companion processing LiveKit frames")
                 lastReport = begin
             }
@@ -194,9 +200,11 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
             if (elapsed > 35L) {
                 slow++
                 lastSlowAt = end
+                timing.slow(begin - f.at, begin, melDone, embeddingDone, end, cpuStart, Debug.threadCpuTimeNanos())
             }
             if (elapsed > peak.get()) peak.set(elapsed)
-            when (budget.observe(end, elapsed)) {
+            val step = budget.observe(end, elapsed)
+            when (step) {
                 CompanionBudget.Step.CONTINUE -> {
                     val overlap = agreement.overlapScore
                     val adaptive = agreement.adaptiveScore
@@ -218,9 +226,64 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
                     contiguous = 0
                     pcm.fill(0f)
                     report(end)
+                    timing.trip(cooldowns, end)
                     Timber.i("Jarvis companion cooling down, LiveKit still active")
                 }
             }
+            // On the secondary worker only, after the budget decision and result handoff.
+            if (pulse || step == CompanionBudget.Step.COOL_DOWN) {
+                timing.report(end)?.let { Timber.i(it) }
+            }
         }
+    }
+}
+
+/** Five most recent slow calls at each trip, never audio, scores or identities.
+ * Actor-local. No per-frame allocation. CPU excludes other threads inside model runtimes.
+ */
+internal class SecondaryTiming {
+    private class Cost {
+        var queued = 0L
+        var start = 0L
+        var mel = 0L
+        var embedding = 0L
+        var tail = 0L
+        var cpu = 0L
+    }
+    private val ring = Array(5) { Cost() }
+    private var count = 0L
+    private var lastTrip = -1L
+    private var lastLine: String? = null
+
+    fun slow(queueMs: Long, start: Long, melEnd: Long, embeddingEnd: Long, end: Long, cpu0: Long, cpu1: Long) {
+        val row = ring[(count++ % ring.size).toInt()]
+        row.queued = queueMs
+        row.start = start
+        row.mel = melEnd - start
+        row.embedding = embeddingEnd - melEnd
+        row.tail = end - embeddingEnd
+        row.cpu = if (cpu0 < 0 || cpu1 < cpu0 || cpu1 == 0L) -1L else cpu1 - cpu0
+    }
+
+    fun trip(number: Long, end: Long) {
+        lastTrip = end
+        lastLine = if (count < ring.size) null else {
+            val cpuMs = if (ring.any { it.cpu < 0 }) -1L else ring.sumOf { it.cpu } / 1_000_000
+            "Jarvis secondary cost trip=$number spanMs=${end - ring.minOf { it.start }}" +
+                " queueMaxMs=${ring.maxOf { it.queued }} melMs=${ring.sumOf { it.mel }}" +
+                " embeddingMs=${ring.sumOf { it.embedding }} tailMs=${ring.sumOf { it.tail }} cpuMs=$cpuMs"
+        }
+        count = 0L
+    }
+
+    // Keep a trip visible through short log rotations. A pulse never renews its age.
+    fun report(now: Long): String? {
+        val line = lastLine ?: return null
+        val age = now - lastTrip
+        if (age !in 0L until 600_000L) {
+            lastLine = null
+            return null
+        }
+        return "$line ageMs=$age"
     }
 }
