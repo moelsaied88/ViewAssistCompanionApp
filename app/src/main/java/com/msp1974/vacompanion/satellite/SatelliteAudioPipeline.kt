@@ -197,6 +197,11 @@ abstract class SatelliteAudioPipeline(
     val isListening
         get() = pipelineStage == PipelineStage.LISTENING || pipelineStage == PipelineStage.VOICE_STARTED
 
+    protected val canSignalReady: Boolean
+        get() = pipelineStartMode == PipelineStartMode.WAKE_WORD_DETECTED &&
+            wakeWordAudioMs > 0 && pipelineStage == PipelineStage.LISTENING &&
+            !stoppedEarly && !pipelineRunning.isCompleted
+
     private val delivery = WakeDelivery(wakeWordAudioMs, config.sampleRate)
 
     // RUN_PIPELINE opens HA's queue. HA may wait for a verification verdict

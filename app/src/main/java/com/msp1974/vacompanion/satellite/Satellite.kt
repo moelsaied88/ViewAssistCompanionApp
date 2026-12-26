@@ -106,7 +106,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     val config = deviceManager.config
     val deviceInfo = deviceManager.deviceInfo
 
-    var clientId = clientIdString
+    private val chimeGeneration = java.util.concurrent.atomic.AtomicLong()
+    @Volatile var clientId = clientIdString
+        set(value) {
+            if (field != value) chimeGeneration.incrementAndGet()
+            field = value
+        }
     val mediaManager: SatelliteMediaManager = SatelliteMediaManager(context, config)
 
     var sensorJob: Job? = null
@@ -759,6 +764,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         // Audio already being kept since the wake word (barge-in); a new buffer is made otherwise.
         kept: DetectionBuffer? = null,
     ) {
+        val generation = chimeGeneration.get()
         if (clientId.isEmpty()) {
             Timber.e("Unable to run audio pipeline. Satellite not connected to HA")
             val toastMessage = "No connection to Home Assistant.  Unable to respond to voice command."
@@ -798,9 +804,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 )
             } else null
 
-            // Every device that heard the wake word reacts at once: the sound tells the user it was
-            // heard, and the audio from now on is kept, so nothing said while the devices agree
-            // who answers is lost. Only the winner uses the audio; the others drop it.
+            // Keep audio immediately while the devices vote. Only the winner streams it.
+            // A checked turn must also wait for TRANSCRIBE before sounding ready.
             // A spoken wake word starts with its own audio when the setting is on; the setting
             // takes effect from here, so a change needs no restart.
             syncPreRoll()
@@ -843,10 +848,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 PlaybackWake.earlyDuck(detection, levels, processed)
             if (duck || earlyMusic) LocalWakeDuck.hold(config)
             else Timber.i("Wake (${detection.wakeWordId}, score=${detection.score}) not a confirmed wake word, music left as it is")
-            // With "chime only when answering", the sound waits until this device has won, so a
-            // device that doesn't answer stays silent.
-            val chimeNow = !config.chimeOnlyWhenAnswering
-            if (chimeNow) playWakeWordDetectionSound()
+            // A chime here can attenuate the word ending the verifier still needs.
+            val cue = WakeCue.plan(spoken, buffer?.preRollMs ?: 0, config.chimeOnlyWhenAnswering)
+            if (cue == WakeCue.IMMEDIATE) playWakeWordDetectionSound()
             val arbitrationStart = System.currentTimeMillis()
 
             val won = VacaUdpBroadcast.instance?.arbitrateWakeWord(
@@ -871,7 +875,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             // Keep the baseline from before the command, duck and spoken reply.
             followUpMinimum = if (spoken) processed.followUpMinimum() else SpeechOnsetDetector.MIN_LEVEL_DBFS
             if (recovered && playing) LocalWakeDuck.hold(config)
-            if (!chimeNow) {
+            if (cue == WakeCue.WON) {
                 // Once the devices took a while to agree, the person is likely already speaking:
                 // the sound plays without turning the microphone down, so their words aren't lost.
                 val late = System.currentTimeMillis() - arbitrationStart > LATE_CHIME_MS
@@ -904,7 +908,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             if (separateWakeUp) Timber.i("Another device answered moments ago, starting as a separate request")
             // The chime and teardown may suspend after the vote.
             if (!WakePreview.mayStream(won, spoken, config.isMuted, clientId.isNotEmpty())) return
-            startAudioPipeline(PipelineStartMode.WAKE_WORD_DETECTED, detection.timestamp, buffer, separateWakeUp = separateWakeUp)
+            startAudioPipeline(PipelineStartMode.WAKE_WORD_DETECTED, detection.timestamp, buffer,
+                separateWakeUp = separateWakeUp, checkedGeneration = generation.takeIf { cue == WakeCue.READY })
             buffer = null // the pipeline owns it now
         } finally {
             if (preview) listeningIndicator.update(WakePreview.OWNER, false)
@@ -978,7 +983,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
 
     fun muteMicrophone(muted: Boolean) {
-        if (muted) closeFollowUpWindow()
+        if (muted) {
+            chimeGeneration.incrementAndGet()
+            closeFollowUpWindow()
+        }
         runCatching {
             wakeWordHandler?.engine?.setMuted(muted)
             preRoll.setMuted(muted)
@@ -1011,6 +1019,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         followUp: FollowUpWindow? = null,
         // Another device answered someone else moments ago (see SatelliteAudioPipeline.separateWakeUp).
         separateWakeUp: Boolean = false,
+        checkedGeneration: Long? = null,
     ) {
         // Anything else that starts (a wake word, an announcement) closes the follow-up window.
         if (followUp == null) closeFollowUpWindow(replaced = true)
@@ -1041,8 +1050,21 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     ReplyOverlap.nearby(mic.level.onsetLevels(), mic.outputLevel.onsetLevels())
             }
 
+            private val readyCue = checkedGeneration?.let { ReadyCue(it) }
+
             override fun onStateChange(state: PipelineStage) {
                 Timber.d("Audio pipeline state: $state")
+                // Audio delivery has already been released. Do not delay the stream
+                // or suppress the microphone over a command that may be underway.
+                if (readyCue != null && state == PipelineStage.LISTENING) {
+                    val owner = this
+                    scope.launch(Dispatchers.Main) {
+                        if (readyCue.take(chimeGeneration.get(), audioPipeline === owner,
+                                clientId.isNotEmpty(), config.isMuted, canSignalReady)) {
+                            playWakeWordDetectionSound(suppressMic = false)
+                        }
+                    }
+                }
                 // Safe for a replaced pipeline too: only the one that turned it on can turn it off.
                 listeningIndicator.update(pipelineId, ListeningIndicator.showsListening(state, pipelineStartMode))
                 if (superseded) return
