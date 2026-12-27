@@ -6,8 +6,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 /**
@@ -33,14 +33,29 @@ class PreRollRing(
     private val taps = mutableListOf<SendChannel<ShortArray>>()
     private val muted = MutableStateFlow(false)
     private var job: Job? = null
+    private var source: MicrophoneAudioStream? = null
+    private var epoch = 0L
+    private var revision = 0L
+
+    internal constructor(microphone: MicrophoneAudioStream, scope: CoroutineScope) :
+        this(microphone.audio, scope) {
+        source = microphone
+        epoch = microphone.generation
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Synchronized
     fun start() {
         if (job?.isActive == true) return
         // stop() clears what was kept; the shared microphone flow never ends on its own.
+        val owner = synchronized(lock) { ++revision }
         job = scope.launch {
-            muted.flatMapLatest { if (it) emptyFlow() else audio }.collect { add(it) }
+            muted.collectLatest { isMuted ->
+                if (isMuted) return@collectLatest
+                val mic = source
+                if (mic == null) audio.collect { add(owner, 0L, it) }
+                else mic.preRollAudio.collect { add(owner, it.epoch, it.samples) }
+            }
         }
     }
 
@@ -48,7 +63,7 @@ class PreRollRing(
     fun stop() {
         job?.cancel()
         job = null
-        clear()
+        synchronized(lock) { revision++; clear() }
     }
 
     fun setMuted(value: Boolean) {
@@ -60,8 +75,20 @@ class PreRollRing(
     val isRunning: Boolean
         get() = job?.isActive == true
 
-    private fun add(frame: ShortArray) = synchronized(lock) {
-        if (muted.value) return@synchronized
+    private fun discardStale() {
+        val now = source?.generation ?: return
+        if (epoch != now) {
+            // Channel.close alone leaves queued pre-loss audio readable.
+            taps.forEach { if (it is kotlinx.coroutines.channels.Channel<*>) it.cancel() }
+            clear()
+            epoch = now
+        }
+    }
+
+    private fun add(owner: Long, origin: Long, frame: ShortArray?) = synchronized(lock) {
+        if (owner != revision) return@synchronized
+        discardStale()
+        if (muted.value || origin != epoch || frame == null || frame.isEmpty()) return@synchronized
         frames.addLast(frame)
         samples += frame.size
         while (samples - frames.first().size >= capacitySamples) {
@@ -83,6 +110,8 @@ class PreRollRing(
      */
     fun tap(channel: SendChannel<ShortArray>, limit: Int = Int.MAX_VALUE,
             trimQuiet: Boolean = false): Pair<Int, () -> Unit> = synchronized(lock) {
+        // A tap can race the marker, or the marker can be evicted from a full queue.
+        discardStale()
         val drop = if (trimQuiet && !muted.value) QuietLead.drop(frames, samples) else 0
         val count = minOf(samples - drop, limit.coerceAtLeast(0))
         var skip = samples - count

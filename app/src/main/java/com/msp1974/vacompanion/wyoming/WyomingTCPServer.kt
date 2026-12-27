@@ -57,7 +57,17 @@ abstract class WyomingTCPServer(private val context: Context, val deviceManager:
 
     private var runServer: Boolean = true
     var satellite: Satellite? = null
-    private val clients = mutableMapOf<String, Connection>()
+    private val clients: MutableMap<String, Connection> = java.util.concurrent.ConcurrentHashMap()
+
+    // The routing id is a port and can be reused. Publish and retire a handler
+    // under the same lock as clearing its route. Never hold this lock for I/O.
+    private fun registerClient(id: String, client: WyomingClientHandler) {
+        synchronized(clients) {
+            if (satellite?.clientId == id) satellite?.clientId = ""
+            clients[id] = Connection(id, client)
+        }
+    }
+
     private var zeroconf: Zeroconf? = null
     private var serverSocket: ServerSocket? = null
     private var restartIfStopped: Boolean = false
@@ -187,23 +197,14 @@ abstract class WyomingTCPServer(private val context: Context, val deviceManager:
                             }
 
                             override suspend fun onClientDisconnected(clientId: String) {
-
-                                if (clientId in clients) {
-                                    val client = clients[clientId]
-                                    client?.handler?.stop()
-                                    clients.remove(clientId)
+                                stop()
+                                val empty = synchronized(clients) {
+                                    if (!clients.remove(clientId, Connection(clientId, this))) return
+                                    if (clientId == satellite?.clientId) satellite?.clientId = ""
+                                    clients.isEmpty()
                                 }
                                 Timber.d("Client disconnected: $clientId.  Total: ${clients.size}")
-
-                                if (clientId == satellite?.clientId) {
-                                    satellite?.clientId = ""
-                                }
-
-                                if (clients.isEmpty()) {
-                                    Timber.d("No clients connected")
-                                    satellite?.clientId = ""
-                                    disconnectionMonitor()
-                                }
+                                if (empty && clients.isEmpty()) disconnectionMonitor()
                                 updateStatus()
                             }
 
@@ -212,12 +213,7 @@ abstract class WyomingTCPServer(private val context: Context, val deviceManager:
                                 message: WyomingPacket
                             ) {
                                 try {
-                                    // Added to prevent processing first message before client handler correctly setup
-                                    withTimeout(250.milliseconds) {
-                                        while (clientId !in clients) {
-                                            delay(10.milliseconds)
-                                        }
-                                    }
+                                    if (clients[clientId]?.handler !== this) return
                                     messageHandler(clientId, message)
                                 } catch (e: Exception) {
                                     Timber.e("Error processing message: $e")
@@ -225,7 +221,9 @@ abstract class WyomingTCPServer(private val context: Context, val deviceManager:
                             }
                         }
 
-                        clients[id] = Connection(id, client)
+                        registerClient(id, client)
+                        // Publish before the first read, even on immediate disconnect.
+                        scope.launch { client.start() }
                         Timber.d("Client connected: ${socket.remoteAddress}.  Total: ${clients.size}")
                         updateStatus()
                         onEvent("client_connected", data)
@@ -437,6 +435,9 @@ abstract class WyomingTCPServer(private val context: Context, val deviceManager:
             Timber.d("Starting satellite")
             config.homeAssistantConnectedIP = serverIP
             satellite = object: Satellite(context, deviceManager, scope, clientId) {
+                override fun pipelineClient(id: String): WyomingClientHandler? =
+                    if (satellite === this) clients[id]?.handler?.takeIf { it.runClient } else null
+
                 override fun onEvent(event: String, data: JsonObject) {
                     Timber.d("Satellite event: $event")
                 }

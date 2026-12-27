@@ -39,7 +39,7 @@ abstract class WyomingClientHandler (
     val scope: CoroutineScope,
     val socket: Socket
 ): IClientHandler {
-    var runClient: Boolean = true
+    @Volatile var runClient: Boolean = true
     val socketId = socket.remoteAddress.port().toString()
     val clientId = socketId
     var lastMessage: Long = System.currentTimeMillis()
@@ -53,12 +53,6 @@ abstract class WyomingClientHandler (
     private var writeBuffer = Channel<WyomingPacket>(capacity = 100)
 
     private val json = Json { ignoreUnknownKeys = true }
-
-    init {
-        scope.launch {
-            start()
-        }
-    }
 
     val clientIP: String
         get() {
@@ -103,7 +97,7 @@ abstract class WyomingClientHandler (
                 if (!header.isEmpty()) {
                     lastMessage = System.currentTimeMillis()
                     val message = readMessage(header.toString())
-                    if (message != null) {
+                    if (message != null && runClient) {
                         onWyomingMessage(socketId, message)
                     }
                 }
@@ -114,14 +108,29 @@ abstract class WyomingClientHandler (
             withContext(NonCancellable) {
                 watchDogJob.cancel()
                 pingJob.cancel()
-                socket.close()
-                onClientDisconnected(socketId)
+                runClient = false
+                writeHandlerJob.cancel()
+                writeBuffer.cancel()
+                try {
+                    socket.close()
+                } finally {
+                    onClientDisconnected(socketId)
+                }
             }
         }
     }
 
     fun stop() {
         runClient = false
+    }
+
+    /** Stop queued writes and unblock readByte immediately. A normal stop flag
+     * alone can wait for another message while HA is waiting for speech. */
+    internal fun abortCapture() {
+        runClient = false
+        if (::writeHandlerJob.isInitialized) writeHandlerJob.cancel()
+        writeBuffer.cancel()
+        runCatching { socket.close() }.onFailure { Timber.w(it, "Capture disconnect failed") }
     }
 
     protected open fun afterPing() {}

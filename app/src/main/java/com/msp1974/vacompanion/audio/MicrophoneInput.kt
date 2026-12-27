@@ -33,6 +33,17 @@ class MicrophoneInput (
     private val outputLevel: MicLevelMonitor? = null,
 ) : AutoCloseable {
 
+    internal var health: CaptureHealth? = null
+
+    internal fun policySilenced(): Boolean? {
+        if (android.os.Build.VERSION.SDK_INT < 29) return null
+        val record = synchronized(audioRecordLock) { if (closed) null else audioRecord } ?: return null
+        val result = try {
+            record.activeRecordingConfiguration?.isClientSilenced
+        } catch (_: RuntimeException) { null }
+        return synchronized(audioRecordLock) { if (closed || record !== audioRecord) null else result }
+    }
+
     private val gate = MicGate()
     internal var musicEcho: MusicEcho? = null
     internal var replyEvidence: ReplyEvidence? = null
@@ -254,6 +265,18 @@ class MicrophoneInput (
         // mono samples, so every frame from here on is exactly what a 1-channel read gives.
         val audioBuffer = ShortArray(if (combiner != null) bufferSize * 2 else bufferSize)
         val readCount = audioRecord.read(audioBuffer, 0, audioBuffer.size)
+        val stale = synchronized(audioRecordLock) { closed || this.audioRecord !== audioRecord }
+        val lost = !stale && readCount == AudioRecord.ERROR_DEAD_OBJECT
+        health?.let { counters ->
+            var silent = readCount > 0
+            for (i in 0 until readCount) {
+                if (audioBuffer[i] != 0.toShort()) { silent = false; break }
+            }
+            counters.read(android.os.SystemClock.elapsedRealtime(), readCount, audioBuffer.size,
+                silent, stale, lost)
+        }
+        if (stale) return ShortArray(0)
+        if (lost) throw RecorderLost()
         if (readCount > 0) {
             // When the last sample read was recorded, to match the echo reference to it.
             val captureEnd = captureClock.endOfRead(audioRecord, if (combiner != null) readCount / 2 else readCount, sampleRateInHz)

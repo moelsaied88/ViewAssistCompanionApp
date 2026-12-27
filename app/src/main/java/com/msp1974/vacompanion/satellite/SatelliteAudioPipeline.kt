@@ -2,6 +2,7 @@ package com.msp1974.vacompanion.satellite
 
 import android.content.Context
 import com.msp1974.vacompanion.audio.AudioDSP
+import com.msp1974.vacompanion.audio.CaptureTurn
 import com.msp1974.vacompanion.satellite.Satellite.Companion.isoNow
 import com.msp1974.vacompanion.settings.APPConfig
 import com.msp1974.vacompanion.utils.Event
@@ -120,6 +121,16 @@ abstract class SatelliteAudioPipeline(
 
     private val json = Json { ignoreUnknownKeys = true }
     private var pipelineRunning = CompletableDeferred<PipelineEndReason>()
+    internal var captureTurn: CaptureTurn? = null
+    internal val needsCapture: Boolean get() =
+        pipelineStage <= PipelineStage.VOICE_STARTED && !pipelineRunning.isCompleted
+
+    // Never send audio-stop for a failed capture. HA would finalize the prefix.
+    internal fun abortCapture() {
+        stoppedEarly = true
+        shouldContinueConversation = false
+        pipelineRunning.complete(PipelineEndReason.FORCE_STOPPED)
+    }
 
     /** Completes once this pipeline has ended and [onFinish] has run (barge-in waits for it). */
     val finished = CompletableDeferred<Unit>()
@@ -269,10 +280,13 @@ abstract class SatelliteAudioPipeline(
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     suspend fun start(startMode: PipelineStartMode) {
         pipelineStartMode = startMode
-        val job = scope.launch(Dispatchers.Default) {
+        // Even loss before dispatch must run the finally block to release the turn.
+        val job = scope.launch(Dispatchers.Default, start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
             try {
+                if (captureTurn?.aborted == true) return@launch
                 pipelineStage = PipelineStage.STARTING
 
                 mediaManager.voicePlayer.start()
@@ -359,6 +373,7 @@ abstract class SatelliteAudioPipeline(
     )
 
     suspend fun processAudioPipelineMessage(packet: WyomingPacket) {
+        if (captureTurn?.aborted == true) return
         when (packet.type) {
             WyomingEvent.TRANSCRIBE -> handleTranscribe()
             WyomingEvent.VOICE_STARTED -> handleVoiceStarted()

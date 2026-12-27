@@ -21,10 +21,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.cancellable
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import timber.log.Timber
@@ -38,14 +42,23 @@ enum class WakeWordHandlerState {
     STOPPING
 }
 
+// A delayed room vote or interruption must still belong to the original listening session.
+class WakeSession internal constructor(
+    val generation: Long,
+    private val microphone: MicrophoneAudioStream,
+    private val sameListener: () -> Boolean,
+) {
+    fun isCurrent() = microphone.generation == generation && sameListener()
+}
+
 interface IWakeWordHandler {
     fun onStateChange(state: WakeWordHandlerState)
     suspend fun onAudio(audio: WakeWordEngineProvider.AudioResult.Audio)
-    suspend fun onWakeWordDetected(detection: WakeWordEngineProvider.WakeWordDetection)
+    suspend fun onWakeWordDetected(detection: WakeWordEngineProvider.WakeWordDetection, session: WakeSession)
 
     // The score came close to the threshold without reaching it (see NearMissGate), with the
     // calibrated mic level. Only while no reply is playing.
-    suspend fun onNearMiss(detection: WakeWordEngineProvider.WakeWordDetection, levelDb: Float?) {}
+    suspend fun onNearMiss(detection: WakeWordEngineProvider.WakeWordDetection, levelDb: Float?, session: WakeSession) {}
 
     // "Close talk in the dark" (see CloseTalkInDark): whether a score just under the threshold may
     // count as the wake word right now. False while muted, responding or already deciding.
@@ -53,7 +66,7 @@ interface IWakeWordHandler {
     fun canVerifyPlayback(): Boolean = false
     fun verifiedReplyId(): Long? = null
 
-    suspend fun onStopWordDetected(detection: WakeWordEngineProvider.WakeWordDetection)
+    suspend fun onStopWordDetected(detection: WakeWordEngineProvider.WakeWordDetection, session: WakeSession)
 
     fun onDiagnostics(level: Float, lastDetectionLevel: Float)
 
@@ -95,17 +108,35 @@ abstract class SatelliteWakeWorkHandler(
     val deviceInfo = deviceManager.deviceInfo
     val firebase = FirebaseManager.getInstance(context)
 
-    var state: WakeWordHandlerState = WakeWordHandlerState.STOPPED
+    // Keep the collector alive through cooldown without advertising an operating microphone.
+    val state: WakeWordHandlerState
+        get() = if (lifecycle == WakeWordHandlerState.RUNNING && microphone.exhausted.value)
+            WakeWordHandlerState.STOPPED else lifecycle
+
+    @Volatile private var lifecycle = WakeWordHandlerState.STOPPED
         set(value) {
             field = value
-            onStateChange(value)
+            onStateChange(state)
         }
 
-    // The coroutine running start()/awaitCancellation() - the handler's overall lifetime.
+    // The coroutine running start() and observing recorder availability.
     private var handlerJob: Job? = null
     // The coroutine collecting the engine's audio/detection flow, launched from within handlerJob.
     private var wakeWordJob: Job? = null
-    var engine: WakeWordEngine? = null
+    @Volatile var listensForWake = false
+        private set
+    @Volatile var engine: WakeWordEngine? = null
+        private set
+
+    // Identity matters even when a quick mute and unmute are conflated by StateFlow.
+    private class Listening(val muted: Boolean)
+    private val listening = MutableStateFlow(Listening(config.isMuted))
+    val muted: Boolean get() = listening.value.muted
+
+    fun setMuted(value: Boolean) {
+        if (muted != value) listening.value = Listening(value)
+    }
+
     private var holdDetectionLevelJob: Job? = null
     private var lastWakeWordDetectionScore = 0f
     private val detectionCooldowns = mutableMapOf<String, Long>()
@@ -121,7 +152,7 @@ abstract class SatelliteWakeWorkHandler(
     suspend fun run() {
         if (config.wakeWordEngine != "none" && !hasRecordAudioPermission()) {
             Timber.w("Not starting wake word engine - RECORD_AUDIO permission not granted")
-            state = WakeWordHandlerState.STOPPED
+            lifecycle = WakeWordHandlerState.STOPPED
             return
         }
         val startTime = System.currentTimeMillis()
@@ -130,7 +161,7 @@ abstract class SatelliteWakeWorkHandler(
         }
         withTimeout(5000.milliseconds) {
             try {
-                while (state != WakeWordHandlerState.RUNNING) {
+                while (lifecycle != WakeWordHandlerState.RUNNING) {
                     delay(100.milliseconds)
                 }
                 Timber.d("Wake word detection started in ${System.currentTimeMillis() - startTime}ms")
@@ -145,22 +176,14 @@ abstract class SatelliteWakeWorkHandler(
             if (config.wakeWord != "none" && !hasRecordAudioPermission()) {
                 Timber.w("Not starting wake word engine - RECORD_AUDIO permission not granted")
             } else if (config.wakeWord != "none") {
-                state = WakeWordHandlerState.STARTING
-                engine = WakeWordEngine(context, deviceManager,
-                    when (config.wakeWordEngine) {
-                        "openwakeword" -> WakeWordEngineModel.OPENWAKEWORD
-                        "openwakeword_rt" -> WakeWordEngineModel.OPENWAKEWORD_RT
-                        "livekit" -> WakeWordEngineModel.LIVEKIT
-                        else -> WakeWordEngineModel.MICROWAKEWORD
-                    },
-                    microphone.audio
-                )
-                engine?.setActiveWakeWords(listOf(config.wakeWord))
-                engine?.setActiveStopWords(listOf("stop"))
+                lifecycle = WakeWordHandlerState.STARTING
                 runWakeWordDetection()
             }
-            state = WakeWordHandlerState.RUNNING
-            awaitCancellation()
+            lifecycle = WakeWordHandlerState.RUNNING
+            microphone.exhausted.collect {
+                onStateChange(state)
+                onDiagnostics(0f, 0f)
+            }
         } finally {
             terminateWakeWordDetection()
         }
@@ -168,7 +191,9 @@ abstract class SatelliteWakeWorkHandler(
 
     suspend fun stop() {
         if (handlerJob != null && handlerJob!!.isActive) {
-            state = WakeWordHandlerState.STOPPING
+            lifecycle = WakeWordHandlerState.STOPPING
+            listensForWake = false
+            setMuted(true)
 
             try {
                 withTimeout(STOP_TIMEOUT_MS.milliseconds) {
@@ -192,11 +217,11 @@ abstract class SatelliteWakeWorkHandler(
                 firebase.logException(IllegalStateException("Wake word engine stop timed out (engine=${config.wakeWordEngine})", e))
                 firebase.logEvent(FirebaseManager.WAKE_WORD_ENGINE_STOP_TIMEOUT, mapOf("engine" to config.wakeWordEngine))
             } finally {
-                engine?.release()
+                // The collector owns release in WakeWordEngine.start's finally, even after timeout.
                 engine = null
                 wakeWordJob = null
                 handlerJob = null
-                state = WakeWordHandlerState.STOPPED
+                lifecycle = WakeWordHandlerState.STOPPED
                 onDiagnostics(0f, 0f)
                 Timber.d("Wake word detection stopped")
             }
@@ -204,6 +229,7 @@ abstract class SatelliteWakeWorkHandler(
     }
 
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun runWakeWordDetection() {
         if (!hasRecordAudioPermission()) {
             Timber.e("Unable to start wake word engine - no audio permission")
@@ -214,12 +240,35 @@ abstract class SatelliteWakeWorkHandler(
             Timber.i("Jarvis playback monitor ready (music echo and paired verification)")
             Timber.i("Jarvis reply monitor ready (voice reference and paired interruption)")
         }
-        //sendDiagnostics(0f, 0f)
-        // The models run upstream of the collect below, so flowOn puts them on the audio-priority thread.
-        val flow = engine?.start()?.flowOn(AudioThreads.inference) ?: return
+        listensForWake = true
+        val model = when (config.wakeWordEngine) {
+            "openwakeword" -> WakeWordEngineModel.OPENWAKEWORD
+            "openwakeword_rt" -> WakeWordEngineModel.OPENWAKEWORD_RT
+            "livekit" -> WakeWordEngineModel.LIVEKIT
+            else -> WakeWordEngineModel.MICROWAKEWORD
+        }
+        val wakeWord = config.wakeWord
+        // Pin the provider and its input to one recorder before either the provider's
+        // internal buffer or flowOn can queue a result. Cancellation releases the provider.
+        val flow = listening.flatMapLatest { request ->
+            if (request.muted) emptyFlow()
+            else microphone.detect { epoch ->
+                val detector = WakeWordEngine(context, deviceManager, model, microphone.wakeAudio(epoch))
+                detector.setActiveWakeWords(listOf(wakeWord))
+                detector.setActiveStopWords(listOf("stop"))
+                engine = detector
+                detector.start()
+            }.map { (epoch, result) ->
+                val session = WakeSession(epoch, microphone) {
+                    listensForWake && listening.value === request && !config.isMuted
+                }
+                session to result
+            }
+        }.flowOn(AudioThreads.inference)
         wakeWordJob = scope.launch {
             try {
-                flow.cancellable().collect {
+                flow.cancellable().collect { (session, it) ->
+                    if (!session.isCurrent()) return@collect
                     when (it) {
                         is WakeWordEngineProvider.AudioResult.WakeDetected -> {
                             holdLastDetectionLevel(it.detection.score)
@@ -287,6 +336,7 @@ abstract class SatelliteWakeWorkHandler(
                                         it.detection.score, threshold, margin, verdict))
                                 }
                             }
+                            if (!session.isCurrent()) return@collect
                             val outcome = rearmGate.onScore(wakeWordId, accepted.score, detected, threshold)
                             if (outcome == DetectionRearmGate.Outcome.RESIDUAL && rearmGate.suppressed(wakeWordId) == 1) {
                                 Timber.i("Ignoring the rest of the ${it.detection.wakeWord} detection already acted on (score ${it.detection.score}); further frames are not logged")
@@ -299,7 +349,7 @@ abstract class SatelliteWakeWorkHandler(
                             if (closeTalk) {
                                 nearMissGate.onDetected(wakeWordId, System.currentTimeMillis())
                                 detectionCooldowns[wakeWordId] = System.currentTimeMillis()
-                                wakeWordDetected(it.detection)
+                                wakeWordDetected(it.detection, session)
                             } else
                             if (margin == null && outcome == DetectionRearmGate.Outcome.NOT_A_DETECTION && !config.wakeLevelCalibration.isActive &&
                                 nearMissGate.onScore(wakeWordId, it.detection.score, threshold, System.currentTimeMillis())
@@ -309,7 +359,7 @@ abstract class SatelliteWakeWorkHandler(
                                 )
                                 Timber.i("Near miss: ${it.detection.wakeWord} score %.2f under threshold %.2f (mic level %s)".format(
                                     it.detection.score, threshold, nearLevel?.let { l -> "%.1f dB".format(l) } ?: "unknown"))
-                                onNearMiss(it.detection, nearLevel)
+                                onNearMiss(it.detection, nearLevel, session)
                             }
                             if (outcome == DetectionRearmGate.Outcome.FRESH) { // REARM-FILTER (was: if (it.detection.detected))
                                 nearMissGate.onDetected(wakeWordId, System.currentTimeMillis())
@@ -337,8 +387,8 @@ abstract class SatelliteWakeWorkHandler(
                                         if (accepted.replyTurn != null) Timber.i("Jarvis paired interruption, requesting wake verification")
                                         else if (accepted.verifyOverlap) Timber.i("Jarvis overlap candidate, requesting wake verification")
                                         else if (verifyPair) Timber.i("Jarvis companion agreed, requesting wake verification")
-                                        wakeWordDetected(accepted)
                                         detectionCooldowns[it.detection.wakeWordId] = now
+                                        wakeWordDetected(accepted, session)
                                     }
                                 }
                             }
@@ -352,7 +402,8 @@ abstract class SatelliteWakeWorkHandler(
                                 val lastDetection = detectionCooldowns[it.detection.wakeWordId]
 
                                 if (lastDetection == null || detectionCooldownMs == 0L || now - lastDetection >= detectionCooldownMs) {
-                                    onStopWordDetected(it.detection)
+                                    onStopWordDetected(it.detection, session)
+                                    if (!session.isCurrent()) return@collect
                                     BroadcastSender.sendBroadcast(
                                         context,
                                         BroadcastSender.STOP_WORD_DETECTED
@@ -376,9 +427,9 @@ abstract class SatelliteWakeWorkHandler(
                         is WakeWordEngineProvider.AudioResult.EngineStatus -> {
                             Timber.i("Engine status: ${it.status}")
                             if (it.status == "Started") {
-                                state = WakeWordHandlerState.RUNNING
+                                lifecycle = WakeWordHandlerState.RUNNING
                             } else if (it.status == "Stopped") {
-                                state = WakeWordHandlerState.STOPPED
+                                lifecycle = WakeWordHandlerState.STOPPED
                             }
                         }
 
@@ -393,7 +444,8 @@ abstract class SatelliteWakeWorkHandler(
                 // until the app was restarted (see issue #65).
                 Timber.e(e, "Wake word engine terminated unexpectedly")
                 firebase.logException(e)
-                state = WakeWordHandlerState.STOPPED
+                listensForWake = false
+                lifecycle = WakeWordHandlerState.STOPPED
                 onDiagnostics(0f, 0f)
                 onEngineFailure(e)
             }
@@ -428,7 +480,8 @@ abstract class SatelliteWakeWorkHandler(
 
     }
 
-    private suspend fun wakeWordDetected(detection: WakeWordEngineProvider.WakeWordDetection) {
+    private suspend fun wakeWordDetected(detection: WakeWordEngineProvider.WakeWordDetection, session: WakeSession) {
+        if (!session.isCurrent()) return
         Timber.i("${detection.wakeWord} wake word detected at ${detection.score}, threshold is ${config.detectionThreshold}")
         lastWakeDetectionTimestamp = detection.timestamp
         firebase.logEvent(
@@ -440,7 +493,7 @@ abstract class SatelliteWakeWorkHandler(
         )
 
         holdLastDetectionLevel(detection.score)
-        onWakeWordDetected(detection)
+        onWakeWordDetected(detection, session)
     }
 
     private fun holdLastDetectionLevel(detectionLevel: Float, duration: Long = 2000) {
