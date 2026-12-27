@@ -30,8 +30,8 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
 
     // Single-writer counters, sampled for diagnostics only. Never use for wake decisions.
     private var lastStats = -1L
-    private var wrong = 0L
-    private var full = 0L
+    @Volatile private var wrong = 0L
+    @Volatile private var full = 0L
     private var closed = 0L
     @Volatile private var closing = false
     private val terminal = AtomicReference<String?>(null)
@@ -129,6 +129,18 @@ internal class JarvisCompanion(scope: CoroutineScope, assets: AssetManager, mode
         }
         if (!accepted || closing || terminal.get() != null || now < resumeAt) return null
         return match?.takeIf { !detected && it.index == tick - 1 && now - it.at in 0L..160L }
+    }
+
+    // Sample only during a local comparison. Never feed this back into detection.
+    // Counters are monotonic for this worker, including missed or discarded frames.
+    fun comparisonStamp(): ShadowTrial.Health {
+        val last = lastInferenceAt
+        val now = SystemClock.elapsedRealtime()
+        val healthy = !closing && terminal.get() == null && inferred >= 25L && last >= 0L &&
+            now - last in 0L..180L && now >= resumeAt && last >= resumeAt &&
+            (lastSlowAt < 0L || now - lastSlowAt >= 30_000L)
+        return ShadowTrial.Health(cooldowns, gaps, slow,
+            wrong + full + stale + skipped + suppressed + paused, healthy)
     }
 
     fun close() {

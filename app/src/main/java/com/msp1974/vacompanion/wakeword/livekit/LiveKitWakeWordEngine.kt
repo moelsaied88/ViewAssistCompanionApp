@@ -94,6 +94,13 @@ class LiveKitWakeWordEngine(
                         ?.firstOrNull { it.id == "hey_jarvis" && it.wakeWord.model == "hey_jarvis.onnx" }
                         ?.let { JarvisCompanion(this, context.assets, it) }
                 } else null
+                val shadow = if (BuildConfig.MODEL_SHADOW && second != null)
+                    ShadowTrial.register(context, config, getWakeWord("hey_jarvis"),
+                        second::comparisonStamp, {
+                            config.sendspinPlaying ||
+                                com.msp1974.vacompanion.players.MusicPlayerService.sInstance?.playingNow == true
+                        }) { isMuted() }
+                else null
                 try {
                     emit(AudioResult.EngineStatus("Started"))
                     audio.collect { frame ->
@@ -116,6 +123,7 @@ class LiveKitWakeWordEngine(
                                         config.sendspinPlaying ||
                                         com.msp1974.vacompanion.players.MusicPlayerService.sInstance?.playingNow == true
                                 }
+                            shadow?.primaryStep()
                             // Count every model step, including scores below the event filter.
                             playbackWindow?.observe(
                                 frame, android.os.SystemClock.elapsedRealtime(),
@@ -135,6 +143,7 @@ class LiveKitWakeWordEngine(
                             }
                             lastScores[detection.wakeWordId] = detection.score
                         }
+                        shadow?.offer(frame)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -144,6 +153,7 @@ class LiveKitWakeWordEngine(
                     Timber.e("Runtime exception thrown by wake word engine: $e")
                     throw e
                 } finally {
+                    shadow?.close()
                     second?.close()
                     emit(AudioResult.EngineStatus("Stopped"))
                 }
