@@ -80,7 +80,7 @@ int FilterbankPopulateState(const struct FilterbankConfig* config,
   int16_t* actual_channel_widths =
       malloc(num_channels_plus_1 * sizeof(*actual_channel_widths));
 
-  if (state->work == NULL || state->channel_frequency_starts == NULL ||
+  if (state->channel_frequency_starts == NULL ||
       state->channel_weight_starts == NULL || state->channel_widths == NULL ||
       center_mel_freqs == NULL || actual_channel_starts == NULL ||
       actual_channel_widths == NULL) {

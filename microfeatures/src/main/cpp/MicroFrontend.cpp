@@ -2,8 +2,6 @@
 // Created by brownard on 25/08/2025.
 //
 #include <jni.h>
-#include <cstring>
-#include <new>
 #include <iostream>
 #include <vector>
 
@@ -26,20 +24,9 @@ class MicroFrontend {
 private:
     FrontendConfig frontend_config;
     FrontendState frontend_state;
-    bool ready;
 
 public:
     MicroFrontend();
-    ~MicroFrontend() {
-        // Populate zeroes the state before allocating. Partial construction
-        // permits free(), but not a reset through incomplete buffers.
-        if (ready) {
-            FrontendReset(&frontend_state);
-            std::memset(frontend_state.fft.scratch, 0, frontend_state.fft.scratch_size);
-        }
-        FrontendFreeStateContents(&frontend_state);
-    }
-    bool isReady() const { return ready; }
 
     FrontendOutput ProcessSamples(int16_t *samples, size_t *num_samples_read);
 };
@@ -61,7 +48,8 @@ MicroFrontend::MicroFrontend() {
     this->frontend_config.log_scale.enable_log = 1;
     this->frontend_config.log_scale.scale_shift = 6;
 
-    ready = FrontendPopulateState(&frontend_config, &frontend_state, AUDIO_SAMPLE_FREQUENCY);
+    FrontendPopulateState(&(this->frontend_config), &(this->frontend_state),
+                          AUDIO_SAMPLE_FREQUENCY);
 }
 
 FrontendOutput MicroFrontend::ProcessSamples(int16_t *samples, size_t *num_samples_read) {
@@ -94,19 +82,15 @@ Java_com_example_microfeatures_MicroFrontend_00024Companion_initJni(
         jclass jProcessOutputClass
 ) {
     processOutputClass = reinterpret_cast<jclass>(env->NewGlobalRef(jProcessOutputClass));
-    if (!processOutputClass) return;
     processOutputConstructor = env->GetMethodID(processOutputClass, "<init>", "([FI)V");
 }
 
 JNIEXPORT jlong JNICALL
 Java_com_example_microfeatures_MicroFrontend_newNativeFrontend(JNIEnv *env, jobject thiz) {
-    auto *nativeFrontend = new (std::nothrow) MicroFrontend();
-    if (!nativeFrontend || !nativeFrontend->isReady()) {
-        delete nativeFrontend;
-        auto error = env->FindClass("java/lang/OutOfMemoryError");
-        if (error) env->ThrowNew(error, "MicroFrontend initialization failed");
-        return 0;
-    }
+#pragma clang diagnostic push
+#pragma ide diagnostic ignored "MemoryLeak"
+    auto *nativeFrontend = new MicroFrontend();
+#pragma clang diagnostic pop
     return (jlong(nativeFrontend));
 }
 
@@ -138,10 +122,8 @@ Java_com_example_microfeatures_MicroFrontend_processSamples(
     //env->SetShortArrayRegion(jFeatures, 0, frontend_output.size,
     //                         reinterpret_cast<const jshort *>(frontend_output.values));
     jfloatArray jFeatures = env->NewFloatArray((int)frontend_output.size);
-    if (!jFeatures) return nullptr;
-    if (frontend_output.size) {
-        jfloat *jFeaturesPtr = env->GetFloatArrayElements(jFeatures, nullptr);
-        if (!jFeaturesPtr) return nullptr;
+    jfloat *jFeaturesPtr = env->GetFloatArrayElements(jFeatures, nullptr);
+    if (jFeaturesPtr != nullptr) {
         for (std::size_t i = 0; i < frontend_output.size; ++i) {
             jFeaturesPtr[i] = (float)frontend_output.values[i] * FLOAT32_SCALE;
         }
