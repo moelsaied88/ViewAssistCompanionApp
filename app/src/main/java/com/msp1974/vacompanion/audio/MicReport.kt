@@ -11,6 +11,7 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import com.msp1974.vacompanion.settings.VoiceTuning
 import timber.log.Timber
 import kotlin.math.log10
 import kotlin.math.sqrt
@@ -128,7 +129,7 @@ object MicReport {
     private var started = 0L
 
     // [combiner]: when both microphones are recorded, how they were combined is logged with the level.
-    fun level(frame: ShortArray, sampleRate: Int, combiner: StereoMicCombiner? = null) {
+    fun level(frame: ShortArray, sampleRate: Int, combiner: StereoMicCombiner?, tuning: VoiceTuning) {
         for (s in frame) {
             sumSquares += s.toDouble() * s
             val a = kotlin.math.abs(s.toInt())
@@ -138,7 +139,7 @@ object MicReport {
         if (started == 0L) started = System.currentTimeMillis()
         if (samples >= sampleRate * 10L) {
             val rms = sqrt(sumSquares / samples)
-            line("level 10s: rms ${dbfs(rms)} dBFS, peak ${dbfs(peak.toDouble())} dBFS")
+            line("level 10s: rms ${dbfs(rms)} dBFS, peak ${dbfs(peak.toDouble())} dBFS ${tuning.health}")
             combiner?.let { line("both mics 10s: ${it.takeStats()}") }
             sumSquares = 0.0; samples = 0; peak = 0
         }

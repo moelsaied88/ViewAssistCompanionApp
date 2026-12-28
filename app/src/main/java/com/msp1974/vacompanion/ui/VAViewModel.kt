@@ -185,6 +185,8 @@ class VAViewModel @Inject constructor(
     val deviceManager: DeviceManager,
 ): ViewModelBase(application), EventListener, Closeable {
 
+    // The settings editor borrows the dashboard session without retaining its Activity.
+    internal var profilePage = java.lang.ref.WeakReference<android.webkit.WebView>(null)
     val config: APPConfig = deviceManager.config
     val deviceInfo = deviceManager.deviceInfo
     private val _vacaState = MutableStateFlow(State())

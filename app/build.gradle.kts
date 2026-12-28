@@ -32,15 +32,6 @@ val modelShadow = providers.environmentVariable("GITHUB_WORKFLOW_REF").orNull
         commandLine("git", "log", "-1", "--format=%s", sourceCommit)
     }.standardOutput.asText.get().trim().endsWith(" [wake-shadow]")
 
-// Scope the experiment to the marked private candidate build. No release opt-in.
-val attendedWake = providers.environmentVariable("GITHUB_WORKFLOW_REF").orNull
-    ?.substringBefore('@')?.endsWith("/.github/workflows/portal-voice-tests.yml") == true &&
-    providers.environmentVariable("GITHUB_REF_NAME").orNull == "codex/portal-voice-android" &&
-    providers.environmentVariable("GITHUB_EVENT_NAME").orNull == "push" &&
-    sourceCommit.isNotEmpty() && providers.exec {
-        commandLine("git", "log", "-1", "--format=%s", sourceCommit)
-    }.standardOutput.asText.get().trim().endsWith(" [attended-wake]")
-
 val arrayTrial = providers.environmentVariable("PORTAL_ARRAY_TRIAL").orNull == "1"
 val releaseWorkflow = providers.environmentVariable("GITHUB_WORKFLOW_REF").orNull
     ?.substringBefore('@')?.endsWith("/.github/workflows/test-build.yml") == true
@@ -75,7 +66,6 @@ android {
         buildConfigField("String", "SOURCE_COMMIT", "\"$sourceCommit\"")
         buildConfigField("String", "JARVIS_RUN", "\"$jarvisRun\"")
         buildConfigField("boolean", "MODEL_SHADOW", modelShadow.toString())
-        buildConfigField("boolean", "ATTENDED_WAKE", attendedWake.toString())
         buildConfigField("boolean", "ARRAY_TRIAL", arrayTrial.toString())
         buildConfigField("long", "BUILD_TIME", "${System.currentTimeMillis()}L")
     }

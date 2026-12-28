@@ -62,6 +62,8 @@ import com.msp1974.vacompanion.utils.EventListener
 import com.msp1974.vacompanion.ui.components.MenuLayout
 import com.msp1974.vacompanion.ui.layouts.config.ConfigItem
 import com.msp1974.vacompanion.ui.layouts.config.ConfigSection
+import com.msp1974.vacompanion.ui.layouts.config.OPEN_ROOM_PROFILES
+import com.msp1974.vacompanion.ui.layouts.config.RoomProfiles
 import com.msp1974.vacompanion.ui.layouts.config.audioConfig
 import com.msp1974.vacompanion.ui.layouts.config.deviceConfig
 import com.msp1974.vacompanion.ui.layouts.config.displayConfig
@@ -71,6 +73,8 @@ import com.msp1974.vacompanion.ui.layouts.config.homeAssistantConfig
 import com.msp1974.vacompanion.ui.layouts.config.servicesConfig
 import com.msp1974.vacompanion.ui.layouts.config.permissionsConfig
 import com.msp1974.vacompanion.ui.layouts.config.projectConfig
+import com.msp1974.vacompanion.ui.layouts.config.ListeningVisit
+import com.msp1974.vacompanion.ui.layouts.config.withListeningEntry
 import com.msp1974.vacompanion.ui.layouts.config.voiceConfig
 import com.msp1974.vacompanion.ui.theme.CustomColours
 import timber.log.Timber
@@ -103,7 +107,7 @@ private val LocalSettingsVersion = compositionLocalOf { 0 }
 /**
  * The Configuration screen, built from the definitions in the config package: each section file
  * gives an entry in the left-hand list, each item's group a card on the right, and the item the
- * row. Changing an editable item applies it on the device and sends it to Home Assistant.
+ * row. Only rows with an HA key send their changes to Home Assistant.
  */
 @Composable
 fun ConfigurationLayout(
@@ -111,27 +115,59 @@ fun ConfigurationLayout(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val sections = remember {
-        listOf(
-            generalConfig(viewModel),
-            deviceConfig(viewModel),
-            permissionsConfig(viewModel),
-            displayConfig(viewModel),
-            audioConfig(viewModel),
-            homeAssistantConfig(viewModel),
-            voiceConfig(viewModel),
-            servicesConfig(viewModel),
-            experimentalConfig(viewModel),
-            projectConfig(viewModel),
-        )
-    }
     var selected by rememberSaveable { mutableIntStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // Only the tab number is saved. A restored page always starts with the six controls hidden.
+    var visit by remember(viewModel, lifecycle) { mutableStateOf<ListeningVisit?>(null) }
+    fun leaveListening() {
+        visit?.close()
+        visit = null
+    }
+    DisposableEffect(viewModel, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) leaveListening()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            leaveListening()
+        }
+    }
+
+    val sections = remember(viewModel, lifecycle, visit) {
+        val audio = audioConfig(viewModel)
+        val experimental = experimentalConfig(viewModel)
+        buildList {
+            add(generalConfig(viewModel))
+            add(deviceConfig(viewModel))
+            add(permissionsConfig(viewModel))
+            add(displayConfig(viewModel))
+            add(audio)
+            add(homeAssistantConfig(viewModel))
+            val voiceIndex = size
+            add(voiceConfig(viewModel, audio, experimental, visit))
+            add(servicesConfig(viewModel))
+            val experimentalIndex = size
+            add(experimental.withListeningEntry {
+                if (selected == experimentalIndex && lifecycle.currentState == Lifecycle.State.RESUMED) {
+                    visit = ListeningVisit(viewModel.config.voiceTuning)
+                    selected = voiceIndex
+                }
+            })
+            add(projectConfig(viewModel))
+        }
+    }
     RefreshPermissionsOnResume(viewModel)
 
     var settingsVersion by remember { mutableIntStateOf(0) }
+    var profilesOpen by remember(viewModel) { mutableStateOf(false) }
     DisposableEffect(viewModel) {
         val listener = object : EventListener {
             override fun onEventTriggered(event: Event) {
+                if (event === OPEN_ROOM_PROFILES) {
+                    profilesOpen = true
+                    return
+                }
                 if (event.oldValue != event.newValue) settingsVersion++
             }
         }
@@ -143,7 +179,7 @@ fun ConfigurationLayout(
     MenuLayout(
         title = "Configuration",
         level = 1,
-        onClose = onBack,
+        onClose = { leaveListening(); onBack() },
         modifier = modifier
     ) {
         // Wide screens get a labelled rail; small ones an icon rail.
@@ -158,7 +194,10 @@ fun ConfigurationLayout(
                     contentPadding = PaddingValues(vertical = 8.dp)
                 ) {
                     items(sections.size) { index ->
-                        SectionRow(sections[index], sectionColor(index), index == selected, compact) { selected = index }
+                        SectionRow(sections[index], sectionColor(index), index == selected, compact) {
+                            if (index != selected) leaveListening()
+                            selected = index
+                        }
                     }
                 }
                 HorizontalDivider(
@@ -178,6 +217,7 @@ fun ConfigurationLayout(
     }
 
     val calibrationOpen by viewModel.calibrationOpen.collectAsState()
+    if (profilesOpen) RoomProfiles(viewModel) { profilesOpen = false }
     if (calibrationOpen) {
         MicrophoneCalibrationDialog(viewModel) { viewModel.closeCalibrationWizard() }
     }
@@ -337,6 +377,7 @@ private fun InfoRow(item: ConfigItem.Info) {
         leadingContent = { RowIcon(item) },
         modifier = dimmed(item),
         trailingContent = {
+            LocalSettingsVersion.current // Refresh displayed scores and local changes with the sliders.
             Text(
                 text = item.value(),
                 style = MaterialTheme.typography.bodyMedium,
@@ -382,7 +423,9 @@ private fun IntRow(item: ConfigItem.IntValue, viewModel: VAViewModel) {
             value = (item.min + ((it - item.min) / item.step).roundToInt() * item.step).coerceIn(item.min, item.max)
         },
         onFinished = {
-            applyAndSend(viewModel, item.key, value) { item.set(value) }
+            val key = item.key
+            if (key == null) item.set(value)
+            else applyAndSend(viewModel, key, value) { item.set(value) }
         }
     )
 }

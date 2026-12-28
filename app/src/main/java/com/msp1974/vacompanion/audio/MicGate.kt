@@ -7,7 +7,7 @@ import kotlin.math.log10
  * sound - a whisper, background murmur - never reaches the wake word engine or the speech pipeline.
  *
  * It looks at the raw microphone signal, before WebRTC's gain control would level it up. Once a frame
- * gets over the level the gate stays open for [HOLD_MS] after the last one that did, so the pauses
+ * gets over the level the gate stays open for the configured interval ([HOLD_MS] by default) after the last one that did, so the pauses
  * and quiet endings of a normal sentence aren't cut off.
  */
 class MicGate(private val clock: () -> Long = System::currentTimeMillis) {
@@ -16,10 +16,10 @@ class MicGate(private val clock: () -> Long = System::currentTimeMillis) {
     private var openUntilMs = 0L
 
     /** Whether [frame] (raw samples) should be let through with a gate set at [thresholdDbfs]. */
-    fun isOpen(frame: ShortArray, thresholdDbfs: Int): Boolean {
+    fun isOpen(frame: ShortArray, thresholdDbfs: Int, holdMs: Long = HOLD_MS): Boolean {
         if (thresholdDbfs <= OFF_DBFS) return true
         val now = clock()
-        if (frameDbfs(frame) >= thresholdDbfs) openUntilMs = now + HOLD_MS
+        if (frameDbfs(frame) >= thresholdDbfs) openUntilMs = now + holdMs
         return now < openUntilMs
     }
 

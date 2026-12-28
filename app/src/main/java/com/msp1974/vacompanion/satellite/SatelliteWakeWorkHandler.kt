@@ -321,15 +321,8 @@ abstract class SatelliteWakeWorkHandler(
                                     } else null
                             } else null
                             val verifyPair = pair != null
-                            val proposed = pair ?: if (verifyPlayback) it.detection.copy(verifyPlayback = true) else it.detection
-                            // The first eligible frame during a visible cue uses the existing rearm,
-                            // cooldown, vote, checked buffer and server. Never issue a second request.
-                            val mark = proposed.cueMark
-                            val attended = mark != null && margin == null && !self && !playback &&
-                                wakeWordId == "hey_jarvis" && canVerifyPlayback() && session.isCurrent() &&
-                                AttendedWake.claim(config, mark, session.generation)
-                            val detected = direct || verifyPlayback || verifyPair || attended
-                            val accepted = if (mark != null && !attended) proposed.copy(cueMark = null) else proposed
+                            val detected = direct || verifyPlayback || verifyPair
+                            val accepted = pair ?: if (verifyPlayback) it.detection.copy(verifyPlayback = true) else it.detection
                             if (margin != null && it.detection.score >= threshold - BARGE_IN_LOG_BELOW) {
                                 val now = System.currentTimeMillis()
                                 if (now - lastBoostLogMs >= BARGE_IN_LOG_INTERVAL_MS) {
@@ -356,7 +349,7 @@ abstract class SatelliteWakeWorkHandler(
                             if (closeTalk) {
                                 nearMissGate.onDetected(wakeWordId, System.currentTimeMillis())
                                 detectionCooldowns[wakeWordId] = System.currentTimeMillis()
-                                wakeWordDetected(accepted, session)
+                                wakeWordDetected(it.detection, session)
                             } else
                             if (margin == null && outcome == DetectionRearmGate.Outcome.NOT_A_DETECTION && !config.wakeLevelCalibration.isActive &&
                                 nearMissGate.onScore(wakeWordId, it.detection.score, threshold, System.currentTimeMillis())
@@ -366,7 +359,7 @@ abstract class SatelliteWakeWorkHandler(
                                 )
                                 Timber.i("Near miss: ${it.detection.wakeWord} score %.2f under threshold %.2f (mic level %s)".format(
                                     it.detection.score, threshold, nearLevel?.let { l -> "%.1f dB".format(l) } ?: "unknown"))
-                                onNearMiss(accepted, nearLevel, session)
+                                onNearMiss(it.detection, nearLevel, session)
                             }
                             if (outcome == DetectionRearmGate.Outcome.FRESH) { // REARM-FILTER (was: if (it.detection.detected))
                                 nearMissGate.onDetected(wakeWordId, System.currentTimeMillis())
@@ -491,7 +484,7 @@ abstract class SatelliteWakeWorkHandler(
         if (!session.isCurrent()) return
         Timber.i("${detection.wakeWord} wake word detected at ${detection.score}, threshold is ${config.detectionThreshold}")
         lastWakeDetectionTimestamp = detection.timestamp
-        if (detection.cueMark == null) firebase.logEvent(
+        firebase.logEvent(
             FirebaseManager.WAKE_WORD_DETECTED, mapOf(
                 "wake_word" to config.wakeWord,
                 "threshold" to config.wakeWordThreshold.toString(),

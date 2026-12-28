@@ -6,6 +6,7 @@ import com.msp1974.vacompanion.audio.EchoCancellerMode
 import com.msp1974.vacompanion.audio.MicGate
 import com.msp1974.vacompanion.device.CloseTalkInDark
 import com.msp1974.vacompanion.settings.APPConfig
+import com.msp1974.vacompanion.settings.WakeScale
 import com.msp1974.vacompanion.ui.VAViewModel
 import kotlin.math.roundToInt
 
@@ -41,7 +42,7 @@ fun experimentalConfig(vm: VAViewModel): ConfigSection {
                 min = 0, max = (APPConfig.MAX_BARGE_IN_MARGIN * 100).roundToInt(),
                 get = { (c.bargeInMargin * 100).roundToInt() }, set = { c.bargeInMargin = it / 100f }),
             ConfigItem.Toggle(VOICE, "Use both microphones",
-                "Record from both of this device's built-in microphones and combine them, favoring the one that hears you better. Does nothing on a device with a single built-in microphone",
+                "Record from both of this device's built-in microphones and combine them, favoring the one that hears you better. Restarts the microphone. Has no effect with a single built-in microphone",
                 Icons.Default.SettingsVoice, key = "use_both_mics",
                 get = { c.useBothMics }, set = { c.useBothMics = it }),
             ConfigItem.Toggle(VOICE, "Send wake word audio",
@@ -114,8 +115,9 @@ fun experimentalConfig(vm: VAViewModel): ConfigSection {
             ConfigItem.FloatValue(CAMERA, "Look to talk threshold",
                 "The wake word threshold while someone looks at this device, on the same scale as the detection threshold. Only ever lowers it",
                 Icons.Default.Tune, key = "look_to_talk_threshold",
-                min = APPConfig.MIN_LOOK_TO_TALK_THRESHOLD * 10, max = 10f, step = 0.5f,
-                get = { c.lookToTalkThreshold * 10 }, set = { c.lookToTalkThreshold = it / 10f })
+                min = APPConfig.MIN_LOOK_TO_TALK_THRESHOLD * 10, max = 10f, step = 0.1f,
+                get = { WakeScale.slider(c.lookToTalkThreshold) },
+                set = { value -> WakeScale.threshold(value)?.let { c.lookToTalkThreshold = it } })
                 .enabledWhen { c.lookToTalk },
             ConfigItem.Toggle(CAMERA, "Wake on approach",
                 "Switch the screen on when the camera sees a face or someone coming up close, and keep it on while they're there. The usual screen timeout dims it once nobody is seen. Home Assistant gets a 'presence_detected' sensor. Works only while camera motion detection is set to motion or face",

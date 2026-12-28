@@ -61,6 +61,10 @@ class APPConfig @Inject constructor(val context: Context) {
         eventBroadcaster = EventNotifier()
     }
 
+    val voiceTuning = VoiceTuningStore(context.getSharedPreferences("voice_tuning_v1", Context.MODE_PRIVATE)) {
+        eventBroadcaster.notifyEvent(Event("voiceTuningChanged", false, true))
+    }
+
     // Constant values
     val name = NAME
     //val version = getPackageInfo(context, context.packageName)?.versionName.toString()
@@ -869,7 +873,9 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["wake_word"]?.jsonPrimitive?.contentOrNull?.let { wakeWord = it }
         settings["wake_word_sound"]?.jsonPrimitive?.contentOrNull?.let { wakeWordSound = it }
         settings["alarm_sound"]?.jsonPrimitive?.contentOrNull?.let { alarmSound = it }
-        settings["wake_word_threshold"]?.jsonPrimitive?.floatOrNull?.let { wakeWordThreshold = (it / 10).round(2) }
+        settings["wake_word_threshold"]?.jsonPrimitive?.floatOrNull?.let(WakeScale::threshold)?.let {
+            wakeWordThreshold = it
+        }
         settings["raw_proximity_threshold"]?.jsonPrimitive?.intOrNull?.let { rawProximitySensorThreshold = it }
         settings["notification_volume"]?.jsonPrimitive?.floatOrNull?.let { notificationVolume = it.toInt() }
         settings["music_volume"]?.jsonPrimitive?.floatOrNull?.let { musicVolume = it.toInt() }

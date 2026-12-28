@@ -286,7 +286,8 @@ class MicrophoneInput (
                 audioBuffer.copyOfRange(0, readCount)
             }
             level?.update(frame, sampleRateInHz)
-            if (BuildConfig.TEST_BUILD) MicReport.level(frame, sampleRateInHz, combiner)
+            val tuning = config.voiceTuning.current
+            if (BuildConfig.TEST_BUILD) MicReport.level(frame, sampleRateInHz, combiner, tuning)
             if (level != null && applyEnhancement) {
                 playbackWindow?.observe(
                     frame, android.os.SystemClock.elapsedRealtime(), MicReport.playbackEnabled(config),
@@ -299,7 +300,7 @@ class MicrophoneInput (
                 // frames while the reference timeline moves on would cost it its alignment.
                 val processed = webRtc?.process(frame, captureEnd) ?: frame
                 // Too quiet to be speech: send silence. Judged on the raw level, before gain.
-                if (!gate.isOpen(frame, config.micMinLevel)) {
+                if (!gate.isOpen(frame, config.micMinLevel, tuning.gateHoldMs)) {
                     // Keep elapsed audio time in both histories. A closed gate must not
                     // make an old conversation look like present background noise.
                     musicEcho?.reset()

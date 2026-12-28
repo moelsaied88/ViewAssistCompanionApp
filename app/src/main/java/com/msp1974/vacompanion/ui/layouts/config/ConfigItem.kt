@@ -60,7 +60,8 @@ sealed class ConfigItem(
 
     class IntValue(
         group: String, label: String, description: String? = null, icon: ImageVector,
-        val key: String,
+        // A null key stays on this device and must never join the outgoing HA queue.
+        val key: String?,
         val min: Int,
         val max: Int,
         val step: Int = 1,

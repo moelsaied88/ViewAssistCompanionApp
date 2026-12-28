@@ -337,6 +337,7 @@ class MainActivity : AppCompatActivity(), EventListener, ComponentCallbacks2 {
         webViewClient = CustomWebViewClient(viewModel)
         webView = CustomWebView.getView(this)
         webView.initialise(deviceManager, webViewClient)
+        viewModel.profilePage = java.lang.ref.WeakReference<android.webkit.WebView>(webView)
         webView.layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -552,7 +553,6 @@ class MainActivity : AppCompatActivity(), EventListener, ComponentCallbacks2 {
     }
 
     override fun onPause() {
-        com.msp1974.vacompanion.satellite.AttendedWake.stop()
         Timber.d("Main Activity paused")
         // Stop any WebView processing (including in-page video/WebRTC decode) while not visible,
         // rather than relying on the view merely being detached from the window.
@@ -564,6 +564,7 @@ class MainActivity : AppCompatActivity(), EventListener, ComponentCallbacks2 {
     }
 
     override fun onDestroy() {
+        if (::webView.isInitialized && viewModel.profilePage.get() === webView) viewModel.profilePage.clear()
         Timber.d("Main Activity destroyed")
         try {
             screen.setScreenTimeout(config.screenTimeout)
