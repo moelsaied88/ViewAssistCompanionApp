@@ -552,6 +552,7 @@ class MainActivity : AppCompatActivity(), EventListener, ComponentCallbacks2 {
     }
 
     override fun onPause() {
+        com.msp1974.vacompanion.satellite.AttendedWake.stop()
         Timber.d("Main Activity paused")
         // Stop any WebView processing (including in-page video/WebRTC decode) while not visible,
         // rather than relying on the view merely being detached from the window.

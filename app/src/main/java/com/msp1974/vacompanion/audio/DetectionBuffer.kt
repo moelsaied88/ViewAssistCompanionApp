@@ -65,6 +65,10 @@ class DetectionBuffer private constructor(capacityFrames: Int) {
     val isCancelled: Boolean
         get() = cancelled || job?.isActive == false
 
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+    internal val hasOpenWakeTap: Boolean
+        get() = preRollMs > 0 && !isCancelled && !channel.isClosedForSend
+
     /** Stops listening and drops whatever has not been read. The reader's flow then ends. */
     fun cancel() {
         cancelled = true

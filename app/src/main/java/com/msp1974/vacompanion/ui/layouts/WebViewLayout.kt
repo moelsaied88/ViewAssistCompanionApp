@@ -192,6 +192,7 @@ fun WebViewScreen (webView: CustomWebView, vaViewModel: VAViewModel = viewModel(
 
         if (showBottomSheet && vaViewModel.config.enableQuickActions) {
             QuickActionsSheet(
+                trialConfig = vaViewModel.config,
                 onDismiss = { showBottomSheet = false },
                 onReload = { webView.refresh() },
                 onOpenSettings = { vaViewModel.onOpenSettingsAction() },

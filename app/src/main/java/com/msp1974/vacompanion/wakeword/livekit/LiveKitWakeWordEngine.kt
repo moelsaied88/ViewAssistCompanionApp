@@ -105,6 +105,9 @@ class LiveKitWakeWordEngine(
                     emit(AudioResult.EngineStatus("Started"))
                     audio.collect { frame ->
                         val frameTimestamp = System.currentTimeMillis()
+                        // Skip queued frames from before a visible cue. No strong audio reference.
+                        val cueTime = if (BuildConfig.ATTENDED_WAKE)
+                            com.msp1974.vacompanion.satellite.AttendedWake.clock()?.readAt(frame) else null
 
                         if (config.diagnosticsEnabled) {
                             emit(AudioResult.AudioLevel(audioDSP.audioLevel(audioDSP.normaliseAudioBuffer(frame))))
@@ -132,8 +135,14 @@ class LiveKitWakeWordEngine(
                             )?.let { android.util.Log.i("JarvisPlayback", "detector $it") }
                             if (paired != null || detection.score > 0.1f || lastScore > 0.1f) {
                                 if (detection.wakeWordId in wakeWords) {
+                                    val marked = if (cueTime != null && detection.wakeWordId == "hey_jarvis" &&
+                                        detection.score in 0.50f..1f &&
+                                        com.msp1974.vacompanion.satellite.AttendedWake.active()) {
+                                        detection.copy(cueMark = com.msp1974.vacompanion.satellite.CueMark(
+                                            cueTime, detection.score))
+                                    } else detection
                                     emit(AudioResult.WakeDetected(
-                                        if (paired == null) detection else detection.copy(
+                                        if (paired == null) marked else marked.copy(
                                             companionScore = paired.score, overlapScore = paired.overlap,
                                             strongOverlap = paired.strong, adaptiveScore = paired.adaptive,
                                             musicScore = paired.music, replyConfirmed = paired.replyConfirmed,

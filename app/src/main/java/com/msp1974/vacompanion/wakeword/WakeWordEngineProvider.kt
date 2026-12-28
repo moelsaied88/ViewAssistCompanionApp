@@ -28,7 +28,8 @@ abstract class WakeWordEngineProvider {
         val adaptiveScore: Float? = null,
         val musicScore: Float? = null,
         val replyTurn: Long? = null,
-        val replyConfirmed: Boolean = false
+        val replyConfirmed: Boolean = false,
+        @Transient val cueMark: com.msp1974.vacompanion.satellite.CueMark? = null,
     )
 
     open fun start(): Flow<AudioResult>? {

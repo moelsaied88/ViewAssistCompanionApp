@@ -374,11 +374,13 @@ class VacaUdpBroadcast(
         foreground: Boolean = false,
         clarity: Int? = null,
         overlap: Boolean = false,
+        requireDecision: Boolean = false,
     ): Boolean {
         val wakeWordKey = key(config.wakeWord)
         if (overlap && contest && config.wakeWordArbitrationEnabled && masterId == null &&
             presence.competitors(config.wakeWord, config.uuid).isNotEmpty()) return false
         if (!contest || !config.wakeWordArbitrationEnabled || wakeWordKey.isEmpty() || masterId == null) {
+            if (requireDecision) return false
             if (contest && config.wakeWordArbitrationEnabled && wakeWordKey.isNotEmpty()) {
                 publishVote(WakeVote.solo(config.uuid, WakeVote.RULE_NO_MASTER, config.wakeWord, score, levelDb, responding))
             }
@@ -389,6 +391,7 @@ class VacaUdpBroadcast(
         // No other device listens for this wake word, so nobody else could have heard it and there
         // is nothing to decide: no round trip to the master and no window to wait out.
         if (presence.competitors(config.wakeWord, config.uuid).isEmpty()) {
+            if (requireDecision) return false
             Timber.d("VacaUdpBroadcast: no other device listens for ${config.wakeWord}, answering without arbitration")
             publishVote(WakeVote.solo(config.uuid, WakeVote.RULE_UNCONTESTED, config.wakeWord, score, levelDb, responding))
             if (duck) sendDuck()
@@ -404,7 +407,7 @@ class VacaUdpBroadcast(
         awaiting.remove(id)
 
         if (winner == null) {
-            if (overlap) return false
+            if (overlap || requireDecision) return false
             Timber.w("VacaUdpBroadcast: no decision from master $masterId, starting anyway")
             if (!isMaster) lastMasterSeen = 0L // forces a new election
             publishVote(WakeVote.solo(config.uuid, WakeVote.RULE_NO_DECISION, config.wakeWord, score, levelDb, responding))

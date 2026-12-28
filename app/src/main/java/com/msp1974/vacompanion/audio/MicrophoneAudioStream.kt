@@ -209,6 +209,9 @@ class MicrophoneAudioStream(
             }
             launch(AudioThreads.capture) {
                 while (isActive) {
+                    val cueClock = if (BuildConfig.ATTENDED_WAKE)
+                        com.msp1974.vacompanion.satellite.AttendedWake.clock() else null
+                    val readAt = if (cueClock != null) SystemClock.elapsedRealtime() else 0L
                     val frame = try {
                         microphone.readShort()
                     } catch (loss: RecorderLost) {
@@ -217,6 +220,7 @@ class MicrophoneAudioStream(
                         if (isActive) invalidate()
                         throw loss
                     }
+                    if (frame.isNotEmpty()) cueClock?.offer(frame, readAt)
                     if (frame.isEmpty()) delay(EMPTY_READ_DELAY_MS.milliseconds)
                     else if (trySend(Block(session, frame)).isSuccess) {
                         if (stopped.value) {

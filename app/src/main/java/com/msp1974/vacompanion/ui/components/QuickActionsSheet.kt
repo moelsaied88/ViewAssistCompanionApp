@@ -42,6 +42,7 @@ fun QuickActionsSheet(
     isMicMuted: Boolean,
     onToggleMicMute: () -> Unit,
     sheetState: SheetState = rememberModalBottomSheetState(),
+    trialConfig: com.msp1974.vacompanion.settings.APPConfig? = null,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -71,6 +72,9 @@ fun QuickActionsSheet(
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(bottom = 16.dp)
             )
+            if (trialConfig != null && com.msp1974.vacompanion.satellite.AttendedWake.available()) {
+                AttendedControls(trialConfig)
+            }
             if (BuildConfig.TEST_BUILD && BuildConfig.MODEL_SHADOW) {
                 val state by ShadowTrial.state.collectAsState()
                 var confirm by remember { mutableStateOf(false) }
